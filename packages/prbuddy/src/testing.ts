@@ -61,11 +61,11 @@ export async function makeFixture(): Promise<string> {
 
 /** A draft that passes `prbuddy save` for makeFixture(). */
 export const goodDraft = {
-  '.prbuddy/draft/brief.md':
+  '.prbuddy/reviews/branch-feat-x/draft/brief.md':
     '# Add b\n\n## Why\n\nWe need b.\n\n## What changed\n\n- adds b\n\n## Where to look\n\n- `src/b.ts:1`\n\n## Risk\n\nlow: tiny.\n',
-  '.prbuddy/draft/walkthrough.md':
+  '.prbuddy/reviews/branch-feat-x/draft/walkthrough.md':
     '# Add b\n\nIntro.\n\n## The new function\n\n```show src/b.ts:1-3\nThe function.\n```\n\n### A tweak\n\n```show src/a.ts:10-10\n```\n\n## Not covered\n\n- none\n',
-  '.prbuddy/draft/suggestions.json': JSON.stringify([
+  '.prbuddy/reviews/branch-feat-x/draft/suggestions.json': JSON.stringify([
     { path: 'src/b.ts', line: 2, kind: 'question', body: 'Why 1?', why: 'magic number', confidence: 'low' },
   ]),
 };

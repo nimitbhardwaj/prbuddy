@@ -19,11 +19,11 @@ You prepare a review for a **human** reviewer. You write a short brief, a walkth
 1. Run `prbuddy diff <target> --json`. It gives the changed files and hunks with line numbers, PR title, body and author, existing GitHub comments, the team's `REVIEW.md` rules and the list of skipped files, and the size of the change.
 2. Read the changed code, and its callers where that helps you explain it. Read code **at the reviewed commit** with `prbuddy show <path> <target>`, never from the working tree: the checked-out branch may be a different one.
 3. Follow the `REVIEW.md` rules from step 1. Leave skipped files alone: no walkthrough stops and no suggestions on them.
-4. Write three files into `.prbuddy/draft/` (write files, don't pass text as shell arguments):
+4. Write three files into the review's draft folder, given as `draft` in the `prbuddy diff` output (`.prbuddy/reviews/<id>/draft/`, e.g. `.prbuddy/reviews/branch-feat-x/draft/`). Write files; don't pass text as shell arguments:
    - `brief.md`
    - `walkthrough.md`
    - `suggestions.json`
-5. Run `prbuddy save <target>`. If it prints problems (`file:line: message`), fix the files and run it again until it passes.
+5. Run `prbuddy save <target>`. It checks every line reference against the diff, then stores the review next to the draft (`brief.md`, `walkthrough.md`, `comments.json`, …) and removes the draft. If it prints problems (`file:line: message`), fix the files and run it again until it passes.
 6. Tell the user the review is ready and that `prbuddy web` opens it.
 
 If `prbuddy diff` says the change is too big, tell the user and stop; don't use `--force` unless they ask. If it reports area mode, read and write one area (top-level folder or package) at a time with `prbuddy diff <target> --path '<glob>' --json`.

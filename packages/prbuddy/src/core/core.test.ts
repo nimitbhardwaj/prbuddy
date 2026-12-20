@@ -117,9 +117,9 @@ describe('save validation', () => {
 
   test('uncovered files, bad refs, skipped files and off-diff suggestions are errors', async () => {
     const err = await saveWith({
-      '.prbuddy/draft/walkthrough.md':
+      '.prbuddy/reviews/branch-feat-x/draft/walkthrough.md':
         '# T\n\n## A\n\n```show src/a.ts:1-2\n```\n\n```show src/a.test.ts:1-1\n```\n\nSee `nope.ts:3`.\n\n##### Too deep\n',
-      '.prbuddy/draft/suggestions.json': JSON.stringify([
+      '.prbuddy/reviews/branch-feat-x/draft/suggestions.json': JSON.stringify([
         { path: 'src/a.ts', line: 1, kind: 'nit', body: 'x', why: 'y', confidence: 'low' },
       ]),
     }).catch((e: Error) => e.message);
@@ -132,9 +132,9 @@ describe('save validation', () => {
   });
 
   test('brief needs its sections and a risk level', async () => {
-    const err = await saveWith({ '.prbuddy/draft/brief.md': '# T\n\n## Why\n\nx\n\n## Risk\n\nsmall\n' }).catch(
-      (e: Error) => e.message,
-    );
+    const err = await saveWith({
+      '.prbuddy/reviews/branch-feat-x/draft/brief.md': '# T\n\n## Why\n\nx\n\n## Risk\n\nsmall\n',
+    }).catch((e: Error) => e.message);
     expect(err).toContain('missing section `## What changed`');
     expect(err).toContain('Risk must start with low, medium or high');
   });
@@ -153,7 +153,7 @@ describe('save validation', () => {
     await commit(repo, 'revert a', { 'src/a.ts': await git(repo, ['show', 'main:src/a.ts']) });
     await writeFiles(repo, {
       ...goodDraft,
-      '.prbuddy/draft/walkthrough.md':
+      '.prbuddy/reviews/branch-feat-x/draft/walkthrough.md':
         '# Add b\n\n## The new function\n\n```show src/b.ts:1-3\n```\n\n## Not covered\n\n- none\n',
     });
     await runCommand(save, B, ctx);
@@ -199,14 +199,26 @@ describe('agent permission policy', () => {
     expect(allowCommand('ask', 'prbuddy showx').allow).toBe(false);
   });
   test('generate writes drafts only', () => {
-    expect(decide('generate', root, 'Write', { file_path: '.prbuddy/draft/brief.md' }).allow).toBe(true);
+    expect(
+      decide('generate', root, 'Write', { file_path: '.prbuddy/reviews/branch-feat-x/draft/brief.md' }).allow,
+    ).toBe(true);
     expect(decide('generate', root, 'Write', { file_path: '/repo/.prbuddy/draft/../config.json' }).allow).toBe(false);
+    expect(decide('generate', root, 'Write', { file_path: '.prbuddy/reviews/branch-feat-x/meta.json' }).allow).toBe(
+      false,
+    );
+    expect(decide('generate', root, 'Write', { file_path: '.prbuddy/reviews/branch-feat-x/draft' }).allow).toBe(false);
+    expect(decide('generate', root, 'Write', { file_path: '.prbuddy/reviews/Not_An_Id/draft/brief.md' }).allow).toBe(
+      false,
+    );
+    expect(
+      decide('generate', root, 'Write', { file_path: '.prbuddy/reviews/pr-12/draft/../../pr-13/meta.json' }).allow,
+    ).toBe(false);
     expect(decide('generate', root, 'Edit', { file_path: '/repo/src/a.ts' }).allow).toBe(false);
     expect(decide('generate', root, 'Bash', { command: 'prbuddy save --pr 4' }).allow).toBe(true);
   });
   test('claude-cli gets the same policy as allow rules', () => {
     expect(allowedTools('ask')).not.toContain('Bash(prbuddy save:*)');
-    expect(allowedTools('generate')).toContain('Write(./.prbuddy/draft/**)');
+    expect(allowedTools('generate')).toContain('Write(./.prbuddy/reviews/*/draft/**)');
   });
 });
 

@@ -10,8 +10,8 @@ export function allowedTools(mode: Mode): string[] {
     ...read,
     'Bash(prbuddy save:*)',
     'Bash(prbuddy skill show:*)',
-    'Write(./.prbuddy/draft/**)',
-    'Edit(./.prbuddy/draft/**)',
+    'Write(./.prbuddy/reviews/*/draft/**)',
+    'Edit(./.prbuddy/reviews/*/draft/**)',
   ];
 }
 

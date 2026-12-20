@@ -11,7 +11,7 @@ function flagFor(args: TargetArgs): string {
   return args.base ? `--base '${args.base}'` : '';
 }
 
-/** Runs the prbuddy skill in the user's agent (spec 7.3). Drafts may only be written under .prbuddy/draft/. */
+/** Runs the prbuddy skill in the user's agent (spec 7.3). Drafts may only be written under .prbuddy/reviews/<id>/draft/. */
 export async function generate(input: {
   root: string;
   config: Config;
@@ -27,7 +27,7 @@ export async function generate(input: {
 ---
 
 Run these steps now. The target flags to use on every prbuddy command are: \`${flag || '(none: the current branch)'}\`.
-The \`prbuddy\` command is on PATH. You may only write files under .prbuddy/draft/; other edits are blocked.`;
+The \`prbuddy\` command is on PATH. You may only write files under .prbuddy/reviews/<id>/draft/; other edits are blocked.`;
   input.emit({ type: 'status', text: `generating with ${agent.name}` });
   const result = await agent.run({
     root: input.root,

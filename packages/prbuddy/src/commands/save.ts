@@ -92,14 +92,14 @@ function mergeComments(existing: Comment[], suggestions: Suggestion[], change: C
 
 export const save = defineCommand({
   name: 'save',
-  description: 'Validate .prbuddy/draft/{brief.md,walkthrough.md,suggestions.json} and store the review',
+  description: 'Validate .prbuddy/reviews/<id>/draft/{brief.md,walkthrough.md,suggestions.json} and store the review',
   args: z.object(targetShape),
   options: targetOptions,
   async run(args, ctx) {
     const repo = await openRepo(ctx);
     const change = await loadChange(repo.root, args, repo.config);
     const index = await changeIndex(repo.root, change);
-    const draft = draftDir(repo.root);
+    const draft = draftDir(repo.root, change.target.id);
     const [brief, walkthroughMd, suggestionsJson] = await Promise.all([
       readText(join(draft, 'brief.md')),
       readText(join(draft, 'walkthrough.md')),
@@ -147,7 +147,7 @@ export const save = defineCommand({
         }),
       ]);
     });
-    await clearDraft(repo.root);
+    await clearDraft(repo.root, change.target.id);
     return {
       id: change.target.id,
       title: wt.walkthrough.title,

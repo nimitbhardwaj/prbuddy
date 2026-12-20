@@ -3,7 +3,8 @@ import { basename, join, resolve, sep } from 'node:path';
 import type { StreamEvent } from '@/commands/define';
 import type { Config } from '@/core/config';
 import { PrbuddyError } from '@/core/errors';
-import { draftDir, prbuddyDir } from '@/core/store';
+import { prbuddyDir } from '@/core/store';
+import { REVIEW_ID } from '@/core/target';
 
 export type Mode = 'ask' | 'generate';
 
@@ -45,13 +46,14 @@ export function allowCommand(mode: Mode, command: string): Decision {
   return { allow: false, reason: `only \`prbuddy show|diff|grep${mode === 'generate' ? '|save' : ''}\` may run here` };
 }
 
-/** May the agent write this file? Only under .prbuddy/draft/, and only while generating. */
+/** May the agent write this file? Only in a review's draft folder (.prbuddy/reviews/<id>/draft/), and only while generating. */
 export function allowWrite(mode: Mode, root: string, path: string): Decision {
   if (mode !== 'generate') return { allow: false, reason: 'Ask is read-only' };
-  const draft = draftDir(root);
+  const reviews = join(prbuddyDir(root), 'reviews') + sep;
   const full = resolve(root, path);
-  if (full.startsWith(draft + sep)) return { allow: true };
-  return { allow: false, reason: `write only under ${draft}` };
+  const [id, folder, ...rest] = full.startsWith(reviews) ? full.slice(reviews.length).split(sep) : [];
+  if (id && REVIEW_ID.test(id) && folder === 'draft' && rest.length > 0) return { allow: true };
+  return { allow: false, reason: `write only under ${reviews}<review id>/draft/` };
 }
 
 /**

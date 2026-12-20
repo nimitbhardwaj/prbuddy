@@ -54,12 +54,14 @@ export const metaSchema = z.object({
 export type Meta = z.infer<typeof metaSchema>;
 
 export const prbuddyDir = (root: string) => join(root, '.prbuddy');
-export const draftDir = (root: string) => join(root, '.prbuddy', 'draft');
 
 export function reviewDir(root: string, id: string): string {
   if (!REVIEW_ID.test(id)) throw new PrbuddyError('bad_request', `not a review id: ${id}`);
   return join(root, '.prbuddy', 'reviews', id);
 }
+
+/** Where the agent writes a review's brief, walkthrough and suggestions before `prbuddy save` checks and stores them. */
+export const draftDir = (root: string, id: string) => join(reviewDir(root, id), 'draft');
 
 /** Creates `.prbuddy/` with a `.gitignore` of `*`, so reviews never get committed. */
 export async function ensurePrbuddyDir(root: string): Promise<void> {
@@ -128,14 +130,17 @@ export const loadProgress = (root: string, id: string) =>
 
 export async function listReviewIds(root: string): Promise<string[]> {
   try {
-    return (await readdir(join(prbuddyDir(root), 'reviews'))).filter((id) => REVIEW_ID.test(id));
+    const ids = (await readdir(join(prbuddyDir(root), 'reviews'))).filter((id) => REVIEW_ID.test(id));
+    // A folder holding only a draft is not a saved review yet.
+    const saved = await Promise.all(ids.map((id) => Bun.file(join(reviewDir(root, id), 'meta.json')).exists()));
+    return ids.filter((_, i) => saved[i]);
   } catch {
     return [];
   }
 }
 
-export async function clearDraft(root: string): Promise<void> {
-  await rm(draftDir(root), { recursive: true, force: true });
+export async function clearDraft(root: string, id: string): Promise<void> {
+  await rm(draftDir(root, id), { recursive: true, force: true });
 }
 
 export const newId = () => crypto.randomUUID().slice(0, 8);

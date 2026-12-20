@@ -23,7 +23,7 @@ Inspired by plannotator (a plan as a readable, annotatable document) and tuicr (
 ```
 you ──> your agent ──runs──> prbuddy skill  (target: PR #482, or a branch)
                                  │ prbuddy diff --pr 482 --json    (read the change + PR info)
-                                 │ writes .prbuddy/draft/*          (brief, walkthrough, suggestions)
+                                 │ writes .prbuddy/reviews/<id>/draft/*        (brief, walkthrough, suggestions)
                                  └ prbuddy save --pr 482            (validate + store)
 you ──> prbuddy web ──> Reviews · Brief · Walkthrough · Files · Ask
                                  └ your comments ──> Push to GitHub (PR) / Export (any)
@@ -164,7 +164,7 @@ Shipped in the package. `prbuddy skill install` copies it to `.claude/skills/prb
 1. Run `prbuddy diff <target> --json`: files, hunks, PR title/body/author, existing GitHub comments, `REVIEW.md` rules and skipped files.
 2. Read the changed code and, where needed, its callers (at the reviewed commit: `prbuddy show <path>`, never the working tree, which may be on another branch).
 3. Follow the `REVIEW.md` rules from step 1; leave skipped files alone.
-4. Write `brief.md`, `walkthrough.md`, `suggestions.json` into `.prbuddy/draft/` (files, not shell args, so quoting never breaks).
+4. Write `brief.md`, `walkthrough.md`, `suggestions.json` into `.prbuddy/reviews/<id>/draft/` (files, not shell args, so quoting never breaks).
 5. Run `prbuddy save <target>`; fix problems until it passes.
 6. Tell the user the review is ready (`prbuddy web`).
 
@@ -229,7 +229,7 @@ No config: `claude` if Claude Code is signed in, else `claude-cli` if `claude` i
 ### 7.3 Generate (`prbuddy generate`)
 
 - `prbuddy generate <target>`: starts an agent session and asks it to run the skill (`/prbuddy pr 482`; agents without skills get the skill text itself).
-- Permissions: reading files, the prbuddy CLI, and writing under `.prbuddy/draft/` only. Everything else is denied.
+- Permissions: reading files, the prbuddy CLI, and writing under `.prbuddy/reviews/<id>/draft/` only. Everything else is denied.
 - Progress (files read, current step) streams as JSON events; the web **Generate** button uses this.
 
 ### 7.4 Agents with no adapter
@@ -277,8 +277,9 @@ Line comments must sit on changed lines (same rule as 4.4). One **overall commen
 <repo>/.prbuddy/
   .gitignore              "*"
   consent
-  draft/                  the skill's working files
-  reviews/<id>/           id: "pr-482" or "branch-<slug>"
+  reviews/<id>/           id: "pr-482" or "branch-<slug>", one folder per PR or branch
+    draft/                the agent writes brief.md, walkthrough.md, suggestions.json here;
+                          `prbuddy save` checks them, stores them below, then removes draft/
     meta.json             target, title, author, url, base, baseSha, headSha, mergeBase, aiAssisted, createdAt
     brief.md  walkthrough.md  suggestions.json
     diff.patch            the diff it was validated against
@@ -311,7 +312,7 @@ The server runs commands in-process (it's the same binary), not by spawning a CL
 | `list`                                   | reviews, open PRs (`--mine`: review requested from you), local branches |
 | `diff [--path <glob>] [--force]`         | numbered diff + metadata + size for agents                              |
 | `show <path>`                            | file content at the reviewed commit                                     |
-| `save`                                   | validate `.prbuddy/draft/*`, store the review                           |
+| `save`                                   | validate `.prbuddy/reviews/<id>/draft/*`, store                        |
 | `status`                                 | title, read progress, comment counts, "head moved"                      |
 | `web [--port] [--no-open]`               | start the web UI                                                        |
 | `generate`                               | section 7.3                                                             |
@@ -419,7 +420,7 @@ prbuddy/
 - suggestions/comments: rejects lines outside the diff.
 - store: atomic writes; regenerate keeps comments (marks outdated) and matching read marks.
 - github: pull maps comments; push builds one pending review; blocked when head moved.
-- agent: each adapter against a fake (stubbed Agent SDK query, a fake `claude` script, a fake ACP agent over stdio): the permission policy allows `prbuddy show`, denies edits and other commands; transcripts saved; generate writes only under `.prbuddy/draft/`.
+- agent: each adapter against a fake (stubbed Agent SDK query, a fake `claude` script, a fake ACP agent over stdio): the permission policy allows `prbuddy show`, denies edits and other commands; transcripts saved; generate writes only under `.prbuddy/reviews/<id>/draft/`.
 - big changes: area mode threshold; hard stop unless `--force`.
 - built-in skips: lockfiles, `linguist-generated`, `@generated` headers; `!pattern` and `defaults: off`.
 - injection heuristic: flags a planted "ignore previous instructions" comment.

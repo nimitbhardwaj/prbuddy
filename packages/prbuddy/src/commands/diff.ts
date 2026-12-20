@@ -39,6 +39,7 @@ export const diff = defineCommand({
     const { target } = change;
     return {
       id: target.id,
+      draft: `.prbuddy/reviews/${target.id}/draft`,
       target: {
         kind: target.kind,
         title: target.title,
