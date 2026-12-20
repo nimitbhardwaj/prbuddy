@@ -1,0 +1,103 @@
+@import "tailwindcss";
+@import "@git-diff-view/react/styles/diff-view-pure.css";
+
+@custom-variant dark (&:where(.dark, .dark *));
+
+@theme {
+  --font-sans: Inter, ui-sans-serif, system-ui, -apple-system, "Segoe UI", sans-serif;
+  --font-mono: "JetBrains Mono", ui-monospace, SFMono-Regular, Menlo, monospace;
+  --color-bg: var(--bg);
+  --color-panel: var(--panel);
+  --color-raised: var(--raised);
+  --color-line: var(--line);
+  --color-fg: var(--fg);
+  --color-muted: var(--muted);
+  --color-faint: var(--faint);
+  --color-accent: #6366f1;
+  --color-accent-fg: #a5b4fc;
+  --color-add: #3fb950;
+  --color-del: #f85149;
+  --color-warn: #d29922;
+}
+
+:root {
+  --bg: #f7f8fa;
+  --panel: #ffffff;
+  --raised: #f1f3f6;
+  --line: #e2e5eb;
+  --fg: #171a21;
+  --muted: #5b6474;
+  --faint: #8b93a3;
+}
+.dark {
+  --bg: #0b0d12;
+  --panel: #11141b;
+  --raised: #171b24;
+  --line: #232836;
+  --fg: #e6e8ee;
+  --muted: #9aa3b2;
+  --faint: #6b7383;
+}
+
+html,
+body,
+#root {
+  height: 100%;
+}
+body {
+  @apply bg-bg text-fg font-sans antialiased;
+  font-size: 14px;
+}
+::selection {
+  background: rgb(99 102 241 / 0.35);
+}
+* {
+  scrollbar-width: thin;
+  scrollbar-color: var(--line) transparent;
+}
+
+/* Reading width prose for brief and walkthrough. */
+.prose-doc {
+  @apply text-[16px] leading-[1.7];
+  max-width: 72ch;
+}
+.prose-doc h1 {
+  @apply text-2xl font-semibold mb-4 tracking-tight;
+}
+.prose-doc h2 {
+  @apply text-xl font-semibold mt-10 mb-3 tracking-tight scroll-mt-6;
+}
+.prose-doc h3 {
+  @apply text-lg font-semibold mt-8 mb-2 scroll-mt-6;
+}
+.prose-doc h4 {
+  @apply text-base font-semibold mt-6 mb-2 scroll-mt-6;
+}
+.prose-doc p {
+  @apply my-3;
+}
+.prose-doc ul {
+  @apply list-disc pl-6 my-3 space-y-1;
+}
+.prose-doc ol {
+  @apply list-decimal pl-6 my-3 space-y-1;
+}
+.prose-doc :not(pre) > code {
+  @apply font-mono text-[0.86em] bg-raised border border-line rounded px-1 py-0.5;
+}
+.prose-doc pre {
+  @apply font-mono text-[13px] bg-raised border border-line rounded-lg p-3 my-4 overflow-x-auto;
+}
+.prose-doc a {
+  @apply text-accent-fg underline decoration-accent/40 underline-offset-2 hover:decoration-accent;
+}
+.prose-doc strong {
+  @apply font-semibold;
+}
+
+/* Let the diff view follow our palette. */
+.diff-tailwindcss-wrapper,
+.diff-style-root {
+  --diff-font-size--: 12.5px;
+  font-family: var(--font-mono);
+}

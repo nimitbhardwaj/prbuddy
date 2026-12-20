@@ -1,0 +1,141 @@
+import { mkdir, readdir, rename, rm } from 'node:fs/promises';
+import { dirname, join } from 'node:path';
+import lockfile from 'proper-lockfile';
+import { z } from 'zod';
+import { PrbuddyError } from '@/core/errors';
+import { REVIEW_ID } from '@/core/target';
+
+export const sideSchema = z.enum(['new', 'old']);
+
+export const commentSchema = z.object({
+  id: z.string(),
+  path: z.string().optional(),
+  line: z.number().int().positive().optional(),
+  endLine: z.number().int().positive().optional(),
+  side: sideSchema.optional(),
+  body: z.string(),
+  replyTo: z.string().optional(),
+  /** 'me', 'claude' (a suggestion), or a GitHub login. */
+  author: z.string(),
+  source: z.enum(['local', 'suggestion', 'github']),
+  status: z.enum(['draft', 'kept', 'dismissed', 'pushed', 'resolved']),
+  /** For suggestions: kind, evidence and confidence, shown only to the reviewer. */
+  suggestion: z.object({ kind: z.string(), why: z.string(), confidence: z.string() }).optional(),
+  githubId: z.number().optional(),
+  outdated: z.boolean().optional(),
+  createdAt: z.string(),
+});
+export type Comment = z.infer<typeof commentSchema>;
+
+export const progressSchema = z.object({
+  readStops: z.array(z.string()).default([]),
+  reviewedFiles: z.array(z.string()).default([]),
+});
+export type Progress = z.infer<typeof progressSchema>;
+
+export const metaSchema = z.object({
+  id: z.string(),
+  kind: z.enum(['pr', 'branch']),
+  title: z.string(),
+  headRef: z.string(),
+  baseRef: z.string(),
+  baseSha: z.string(),
+  headSha: z.string(),
+  mergeBase: z.string(),
+  pr: z
+    .object({ number: z.number(), url: z.string(), author: z.string(), state: z.string(), isDraft: z.boolean() })
+    .optional(),
+  aiAssisted: z.object({ commits: z.number(), total: z.number() }),
+  skipped: z.record(z.string(), z.enum(['review-md', 'generated'])),
+  injection: z.array(z.object({ where: z.string(), text: z.string() })),
+  rulesEdited: z.boolean(),
+  createdAt: z.string(),
+});
+export type Meta = z.infer<typeof metaSchema>;
+
+export const prbuddyDir = (root: string) => join(root, '.prbuddy');
+export const draftDir = (root: string) => join(root, '.prbuddy', 'draft');
+
+export function reviewDir(root: string, id: string): string {
+  if (!REVIEW_ID.test(id)) throw new PrbuddyError('bad_request', `not a review id: ${id}`);
+  return join(root, '.prbuddy', 'reviews', id);
+}
+
+/** Creates `.prbuddy/` with a `.gitignore` of `*`, so reviews never get committed. */
+export async function ensurePrbuddyDir(root: string): Promise<void> {
+  const ignore = Bun.file(join(prbuddyDir(root), '.gitignore'));
+  if (!(await ignore.exists())) await Bun.write(ignore, '*\n');
+}
+
+/** Write to a temp file, then rename: readers never see half a file. */
+export async function writeAtomic(path: string, data: string): Promise<void> {
+  await mkdir(dirname(path), { recursive: true });
+  const tmp = `${path}.${process.pid}.${crypto.randomUUID().slice(0, 8)}.tmp`;
+  await Bun.write(tmp, data);
+  await rename(tmp, path);
+}
+
+export const writeJson = (path: string, value: unknown) => writeAtomic(path, `${JSON.stringify(value, null, 2)}\n`);
+
+export async function readJson<S extends z.ZodType>(
+  path: string,
+  schema: S,
+  fallback: z.input<S>,
+): Promise<z.output<S>> {
+  const file = Bun.file(path);
+  return schema.parse((await file.exists()) ? await file.json() : fallback);
+}
+
+export async function readText(path: string): Promise<string | null> {
+  const file = Bun.file(path);
+  return (await file.exists()) ? file.text() : null;
+}
+
+/** One lock per review: `prbuddy web` and a CLI may write at the same time. */
+export async function withLock<T>(dir: string, fn: () => Promise<T>): Promise<T> {
+  await mkdir(dir, { recursive: true });
+  const release = await lockfile.lock(dir, {
+    realpath: false,
+    stale: 10_000,
+    retries: { retries: 50, minTimeout: 20, maxTimeout: 200 },
+  });
+  try {
+    return await fn();
+  } finally {
+    await release();
+  }
+}
+
+export async function loadMeta(root: string, id: string): Promise<Meta> {
+  const text = await readText(join(reviewDir(root, id), 'meta.json'));
+  if (text === null) {
+    throw new PrbuddyError(
+      'not_found',
+      `no review ${id} yet: generate one with the prbuddy skill or \`prbuddy generate\``,
+    );
+  }
+  return metaSchema.parse(JSON.parse(text));
+}
+
+export const loadComments = (root: string, id: string) =>
+  readJson(join(reviewDir(root, id), 'comments.json'), z.array(commentSchema), []);
+
+export const saveComments = (root: string, id: string, comments: Comment[]) =>
+  writeJson(join(reviewDir(root, id), 'comments.json'), comments);
+
+export const loadProgress = (root: string, id: string) =>
+  readJson(join(reviewDir(root, id), 'progress.json'), progressSchema, {});
+
+export async function listReviewIds(root: string): Promise<string[]> {
+  try {
+    return (await readdir(join(prbuddyDir(root), 'reviews'))).filter((id) => REVIEW_ID.test(id));
+  } catch {
+    return [];
+  }
+}
+
+export async function clearDraft(root: string): Promise<void> {
+  await rm(draftDir(root), { recursive: true, force: true });
+}
+
+export const newId = () => crypto.randomUUID().slice(0, 8);
