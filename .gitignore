@@ -1,0 +1,5 @@
+node_modules/
+dist/
+.prbuddy/
+*.log
+.DS_Store
