@@ -22,7 +22,7 @@ import { status } from '@/commands/status';
 import { web } from '@/commands/web';
 
 /** The command table. Both the CLI (cli.ts) and the HTTP API (server.ts) are built from it. */
-export const commands = [
+const commands = [
   list,
   diff,
   show,

@@ -4,7 +4,7 @@ import type { Change } from '@/core/change';
 import { type Config, loadConfig } from '@/core/config';
 import { type DiffFile, parseDiff } from '@/core/diff';
 import { git, repoRoot, revParse } from '@/core/git';
-import { loadMeta, type Meta, readText, reviewDir } from '@/core/store';
+import { loadMeta, type Meta, pinnedTarget, readText, reviewDir } from '@/core/store';
 import { prNumber, resolveTarget, reviewId, type TargetArgs } from '@/core/target';
 import type { ChangeIndex } from '@/core/walkthrough';
 
@@ -18,7 +18,7 @@ export async function openRepo(ctx: Context): Promise<Repo> {
   return { root, config: await loadConfig(root, ctx.home) };
 }
 
-export type ReviewFile = DiffFile & { skipped?: 'review-md' | 'generated' };
+type ReviewFile = DiffFile & { skipped?: 'review-md' | 'generated' };
 
 export interface StoredReview {
   id: string;
@@ -39,7 +39,7 @@ export async function openReview(root: string, args: TargetArgs): Promise<Stored
   return { id, dir, meta, files };
 }
 
-export async function headPaths(root: string, sha: string): Promise<Set<string>> {
+async function headPaths(root: string, sha: string): Promise<Set<string>> {
   return new Set((await git(root, ['ls-tree', '-r', '--name-only', sha])).split('\n').filter(Boolean));
 }
 
@@ -50,12 +50,17 @@ export async function changeIndex(root: string, change: Change): Promise<ChangeI
   };
 }
 
-/** The reviewed commit: the saved review's head, else the fetched PR ref, else the branch. */
+/**
+ * The commit `prbuddy show|grep` read: the one Ask pins ($PRBUDDY_HEAD), else the one `prbuddy diff` resolved
+ * for the review being written, else the saved review's, else the fetched PR ref or the branch.
+ */
 export async function headSha(repo: Repo, args: TargetArgs): Promise<string> {
+  if (process.env.PRBUDDY_HEAD) return process.env.PRBUDDY_HEAD;
   try {
-    return (await loadMeta(repo.root, await reviewId(repo.root, args))).headSha;
+    const id = await reviewId(repo.root, args);
+    return (await pinnedTarget(repo.root, id))?.headSha ?? (await loadMeta(repo.root, id)).headSha;
   } catch {
-    // no saved review yet
+    // no review yet
   }
   if (args.pr) {
     const fetched = await revParse(repo.root, `refs/prbuddy/pr/${prNumber(args.pr)}`);

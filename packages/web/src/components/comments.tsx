@@ -113,6 +113,12 @@ function CommentItem({ c, reviewId }: { c: Comment; reviewId: string }) {
       ) : (
         md(c.body)
       )}
+      {c.fix !== undefined && !editing && (
+        <div className="mt-2 overflow-hidden rounded-md border border-add/30">
+          <p className="bg-add/10 px-2 py-1 text-[11px] text-muted">Suggested change</p>
+          <pre className="overflow-x-auto px-2 py-1.5 font-mono text-xs">{c.fix || '(delete these lines)'}</pre>
+        </div>
+      )}
       {c.suggestion && (
         <p className="mt-1 text-xs text-muted">
           <span className="font-medium text-faint">Why · {c.suggestion.confidence} confidence: </span>

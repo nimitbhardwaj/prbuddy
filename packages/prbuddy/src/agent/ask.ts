@@ -17,7 +17,7 @@ export const threadSchema = z.object({
     z.object({ role: z.enum(['user', 'assistant']), text: z.string(), anchor: z.string().optional(), at: z.string() }),
   ),
 });
-export type Thread = z.infer<typeof threadSchema>;
+type Thread = z.infer<typeof threadSchema>;
 
 const CONSENT = `prbuddy sends code from this repo (the diff, files the agent reads, your question) to your agent's model provider.
 Agree once for this repo with --yes (in the web UI: the Agree button).`;
@@ -32,7 +32,7 @@ export async function checkConsent(root: string, yes: boolean): Promise<void> {
 }
 
 /** How the agent names this review on prbuddy's command line. */
-export function targetFlag(review: StoredReview): string {
+function targetFlag(review: StoredReview): string {
   return review.meta.pr ? `--pr ${review.meta.pr.number}` : `--branch '${review.meta.headRef}'`;
 }
 
@@ -99,7 +99,7 @@ export async function ask(input: AskInput): Promise<{ threadId: string; answer: 
   });
   const anchor = input.anchor ? `\n\n(The reviewer is looking at \`${input.anchor}\`.)` : '';
   const question = `${input.question}${anchor}`;
-  const env = await agentEnv(root);
+  const env = await agentEnv(root, review.meta.headSha);
   const resume = agent.canResume && thread.sessionId && thread.agent === agent.name ? thread.sessionId : undefined;
   const fresh = async () =>
     agent.run({

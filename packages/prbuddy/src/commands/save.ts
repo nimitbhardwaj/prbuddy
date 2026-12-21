@@ -3,17 +3,20 @@ import { z } from 'zod';
 import { defineCommand } from '@/commands/define';
 import { changeIndex, openRepo } from '@/commands/shared';
 import { type Change, findInjection, loadChange } from '@/core/change';
-import { diffLines } from '@/core/diff';
+import { type DiffFile, diffLines, parseDiff, remapLine } from '@/core/diff';
 import { PrbuddyError } from '@/core/errors';
+import { revParse, tryGit } from '@/core/git';
 import {
   type Comment,
   clearDraft,
   draftDir,
   ensurePrbuddyDir,
   loadComments,
+  loadMeta,
   loadProgress,
   type Meta,
   newId,
+  pinnedTarget,
   readText,
   reviewDir,
   saveComments,
@@ -21,7 +24,7 @@ import {
   writeAtomic,
   writeJson,
 } from '@/core/store';
-import { targetOptions, targetShape } from '@/core/target';
+import { resolveTarget, reviewId, targetOptions, targetShape } from '@/core/target';
 import {
   formatProblems,
   type Problem,
@@ -61,17 +64,41 @@ function metaOf(change: Change): Meta {
   };
 }
 
+/** What changed from the last saved review's head to this one, per file. Null if the old head is gone. */
+async function changesSince(root: string, oldHead: string, newHead: string): Promise<DiffFile[] | null> {
+  const patch = await tryGit(root, ['diff', '--no-color', '--no-ext-diff', '--find-renames', '-U0', oldHead, newHead]);
+  return patch === null ? null : parseDiff(patch);
+}
+
+/** Moves a new-side comment along with the lines it's on; false when those lines themselves changed. */
+function follow(c: Comment, since: DiffFile[]): boolean {
+  const f = since.find((x) => (x.oldPath ?? x.path) === c.path);
+  if (!f || !c.line || c.side === 'old') return true;
+  const line = remapLine(f, c.line);
+  const end = c.endLine ? remapLine(f, c.endLine) : line;
+  if (line === null || end === null) return false;
+  Object.assign(c, { path: f.path, line }, c.endLine ? { endLine: end } : {});
+  return true;
+}
+
 /**
- * Regenerating keeps your comments: old suggestion drafts are replaced by the new ones, and comments whose
- * lines left the diff are marked outdated.
+ * Regenerating keeps your comments: old suggestion drafts are replaced by the new ones. After new commits,
+ * comments move with their lines; a comment whose lines changed or left the diff is outdated, for good (like
+ * GitHub's).
  */
-function mergeComments(existing: Comment[], suggestions: Suggestion[], change: Change): Comment[] {
+function mergeComments(
+  existing: Comment[],
+  suggestions: Suggestion[],
+  change: Change,
+  since: DiffFile[] | null,
+): Comment[] {
   const files = new Map(change.files.map((f) => [f.path, f]));
   const kept = existing.filter((c) => !(c.source === 'suggestion' && c.status === 'draft'));
   for (const c of kept) {
     if (!c.path || !c.line || c.source === 'github') continue;
+    const moved = since ? follow(c, since) : true;
     const f = files.get(c.path);
-    c.outdated = !f || !diffLines(f, c.side ?? 'new').has(c.line);
+    c.outdated = c.outdated || !moved || !f || !diffLines(f, c.side ?? 'new').has(c.line);
   }
   const now = new Date().toISOString();
   const fresh: Comment[] = suggestions.map((s) => ({
@@ -85,6 +112,7 @@ function mergeComments(existing: Comment[], suggestions: Suggestion[], change: C
     source: 'suggestion',
     status: 'draft',
     suggestion: { kind: s.kind, why: s.why, confidence: s.confidence },
+    ...(s.fix !== undefined ? { fix: s.fix } : {}),
     createdAt: now,
   }));
   return [...kept, ...fresh];
@@ -97,7 +125,9 @@ export const save = defineCommand({
   options: targetOptions,
   async run(args, ctx) {
     const repo = await openRepo(ctx);
-    const change = await loadChange(repo.root, args, repo.config);
+    const id = await reviewId(repo.root, args);
+    const target = (await pinnedTarget(repo.root, id)) ?? (await resolveTarget(repo.root, args, repo.config));
+    const change = await loadChange(repo.root, target);
     const index = await changeIndex(repo.root, change);
     const draft = draftDir(repo.root, change.target.id);
     const [brief, walkthroughMd, suggestionsJson] = await Promise.all([
@@ -128,13 +158,24 @@ export const save = defineCommand({
     const stopIds = new Set(wt.walkthrough.stops.map((s) => s.id));
     const changed = new Set(change.files.map((f) => f.path));
     await withLock(dir, async () => {
+      const old = await loadMeta(repo.root, change.target.id).catch(() => null);
+      const moved = old !== null && old.headSha !== change.target.headSha;
+      const since = moved ? await changesSince(repo.root, old.headSha, change.target.headSha) : null;
+      // Read and reviewed marks don't survive new commits to their file: you haven't seen those lines yet.
+      const touched = new Set(since?.flatMap((f) => [f.path, f.oldPath ?? f.path]) ?? []);
+      const fresh = (path: string) => !touched.has(path);
       const progress = await loadProgress(repo.root, change.target.id);
-      const comments = mergeComments(await loadComments(repo.root, change.target.id), sg.suggestions, change);
+      const comments = mergeComments(await loadComments(repo.root, change.target.id), sg.suggestions, change, since);
       await Promise.all([
-        // A branch has no title of its own: use the walkthrough's.
         writeJson(join(dir, 'meta.json'), {
           ...metaOf(change),
+          // A branch has no title of its own: use the walkthrough's.
           ...(change.target.pr ? {} : { title: wt.walkthrough.title }),
+          ...(since
+            ? { since: { headSha: old?.headSha, files: [...changed].filter((p) => touched.has(p)) } }
+            : !moved && old?.since
+              ? { since: old.since }
+              : {}),
         }),
         writeAtomic(join(dir, 'brief.md'), brief),
         writeAtomic(join(dir, 'walkthrough.md'), walkthroughMd),
@@ -142,18 +183,27 @@ export const save = defineCommand({
         writeAtomic(join(dir, 'diff.patch'), change.patch),
         saveComments(repo.root, change.target.id, comments),
         writeJson(join(dir, 'progress.json'), {
-          readStops: progress.readStops.filter((s) => stopIds.has(s)),
-          reviewedFiles: progress.reviewedFiles.filter((p) => changed.has(p)),
+          readStops: progress.readStops.filter((s) => stopIds.has(s) && fresh(s.replace(/:\d+-\d+$/, ''))),
+          reviewedFiles: progress.reviewedFiles.filter((p) => changed.has(p) && fresh(p)),
         }),
       ]);
     });
     await clearDraft(repo.root, change.target.id);
+    const { pr, headRef, headSha } = change.target;
+    const live = await revParse(repo.root, pr ? `refs/prbuddy/pr/${pr.number}` : headRef);
     return {
       id: change.target.id,
       title: wt.walkthrough.title,
       stops: wt.walkthrough.stops.length,
       suggestions: sg.suggestions.length,
-      warnings: change.target.warnings,
+      warnings: [
+        ...change.target.warnings,
+        ...(live && live !== headSha
+          ? [
+              `saved the commit \`prbuddy diff\` showed (${headSha.slice(0, 7)}); ${headRef} is at ${live.slice(0, 7)} now: regenerate for the new commits`,
+            ]
+          : []),
+      ],
     };
   },
   format: (r) =>

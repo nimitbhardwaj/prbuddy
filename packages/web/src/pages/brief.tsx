@@ -1,9 +1,18 @@
 import { Link } from '@tanstack/react-router';
-import { AlertTriangle, ArrowRight, FileCode, MessageSquare, ShieldAlert, SkipForward } from 'lucide-react';
+import {
+  AlertTriangle,
+  ArrowRight,
+  Clock,
+  FileCode,
+  MessageSquare,
+  RefreshCw,
+  ShieldAlert,
+  SkipForward,
+} from 'lucide-react';
 import { AiBanner } from '~/components/ai-banner';
 import { Doc } from '~/components/markdown';
 import { Button, Chip, Diffstat, Tip } from '~/components/ui';
-import { riskOf } from '~/lib';
+import { reviewTime, riskOf, shortSha } from '~/lib';
 import { useReview } from '~/queries';
 
 export function BriefPage({ id }: { id: string }) {
@@ -12,6 +21,7 @@ export function BriefPage({ id }: { id: string }) {
   const { meta, files, comments, brief } = data;
   const add = files.reduce((n, f) => n + f.additions, 0);
   const del = files.reduce((n, f) => n + f.deletions, 0);
+  const reviewedLines = files.filter((f) => !f.skipped).reduce((n, f) => n + f.additions + f.deletions, 0);
   const risk = riskOf(brief);
   const suggestions = comments.filter((c) => c.source === 'suggestion' && c.status !== 'dismissed').length;
   const skipped = Object.keys(meta.skipped).length;
@@ -25,6 +35,20 @@ export function BriefPage({ id }: { id: string }) {
           <Chip>
             <Diffstat add={add} del={del} />
           </Chip>
+          <Tip label="At about 300 changed lines an hour: in SmartBear's study at Cisco, reviewers caught the most defects below that pace, and fewer after an hour or so. Longer than that? Take a break between chapters.">
+            <span>
+              <Chip>
+                <Clock size={12} /> ≈ {reviewTime(reviewedLines)} to review
+              </Chip>
+            </span>
+          </Tip>
+          {meta.since && meta.since.files.length > 0 && (
+            <Link to="/r/$id/files" params={{ id }} search={{ since: true }}>
+              <Chip tone="accent">
+                <RefreshCw size={12} /> {meta.since.files.length} changed since {shortSha(meta.since.headSha)}
+              </Chip>
+            </Link>
+          )}
           {risk && (
             <Chip tone={risk === 'high' ? 'del' : risk === 'medium' ? 'warn' : 'add'}>
               <ShieldAlert size={12} /> {risk} risk

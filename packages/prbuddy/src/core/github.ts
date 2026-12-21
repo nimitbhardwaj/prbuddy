@@ -102,15 +102,29 @@ export interface ReviewPayload {
   }[];
 }
 
-/** Kept line comments (not replies) → one GitHub review. The overall comment becomes its body. */
+/** A GitHub suggested change block. The fence is longer than any backtick run in the code, so code can't close it. */
+export function suggestionBlock(fix: string): string {
+  const fence = '`'.repeat(Math.max(2, ...[...fix.matchAll(/`+/g)].map((m) => m[0].length)) + 1);
+  const code = fix.replace(/\n$/, '');
+  return `${fence}suggestion\n${code === '' ? '' : `${code}\n`}${fence}`;
+}
+
+/** A comment's text as posted: its body, plus its suggested change if it has one. */
+export const postedBody = (c: Comment) =>
+  c.fix !== undefined && c.side !== 'old' ? `${c.body}\n\n${suggestionBlock(c.fix)}` : c.body;
+
+/**
+ * Kept line comments (not replies) → one GitHub review. The overall comment becomes its body. Outdated comments
+ * are left out: GitHub rejects the whole review if one comment's line isn't in the diff.
+ */
 export function buildReview(
   comments: Comment[],
   headSha: string,
   submit: boolean,
-): { payload: ReviewPayload; included: Comment[] } {
+): { payload: ReviewPayload; included: Comment[]; outdated: Comment[] } {
   const pending = comments.filter((c) => c.status === 'kept' && c.source !== 'github' && !c.replyTo);
   const overall = pending.find((c) => !c.path);
-  const lineComments = pending.filter((c) => c.path && c.line);
+  const lineComments = pending.filter((c) => c.path && c.line && !c.outdated);
   const payload: ReviewPayload = {
     commit_id: headSha,
     body: overall?.body ?? '',
@@ -122,10 +136,11 @@ export function buildReview(
         line: end,
         side,
         ...(c.endLine && c.line && c.endLine !== c.line ? { start_line: c.line, start_side: side } : {}),
-        body: c.body,
+        body: postedBody(c),
       };
     }),
   };
   if (submit) payload.event = 'COMMENT';
-  return { payload, included: overall ? [overall, ...lineComments] : lineComments };
+  const outdated = pending.filter((c) => c.path && c.line && c.outdated);
+  return { payload, included: overall ? [overall, ...lineComments] : lineComments, outdated };
 }

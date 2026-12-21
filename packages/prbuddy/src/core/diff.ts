@@ -1,7 +1,7 @@
 export type Side = 'new' | 'old';
-export type FileStatus = 'added' | 'modified' | 'deleted' | 'renamed';
+type FileStatus = 'added' | 'modified' | 'deleted' | 'renamed';
 
-export interface DiffLine {
+interface DiffLine {
   type: 'add' | 'del' | 'ctx';
   /** Old-file line number (del, ctx). */
   old?: number;
@@ -10,7 +10,7 @@ export interface DiffLine {
   text: string;
 }
 
-export interface Hunk {
+interface Hunk {
   header: string;
   oldStart: number;
   oldLines: number;
@@ -178,4 +178,19 @@ export function numberedDiff(file: DiffFile): string {
     }
   }
   return out.join('\n');
+}
+
+/**
+ * Where line `n` of a file's old version is in its new version, given that file's diff, or null when the line
+ * itself was changed or removed. Moves comments along when new commits land above them.
+ */
+export function remapLine(file: DiffFile, n: number): number | null {
+  let shift = 0;
+  for (const h of file.hunks) {
+    const last = h.oldStart + h.oldLines - 1;
+    if (h.oldLines > 0 && n >= h.oldStart && n <= last) return null;
+    // A pure insertion (`-5,0`) goes after old line 5.
+    if (h.oldLines === 0 ? h.oldStart < n : last < n) shift += h.newLines - h.oldLines;
+  }
+  return n + shift;
 }

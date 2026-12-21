@@ -26,7 +26,7 @@ You prepare a review for a **human** reviewer. You write a short brief, a walkth
 5. Run `prbuddy save <target>`. It checks every line reference against the diff, then stores the review next to the draft (`brief.md`, `walkthrough.md`, `comments.json`, …) and removes the draft. If it prints problems (`file:line: message`), fix the files and run it again until it passes.
 6. Tell the user the review is ready and that `prbuddy web` opens it.
 
-If `prbuddy diff` says the change is too big, tell the user and stop; don't use `--force` unless they ask. If it reports area mode, read and write one area (top-level folder or package) at a time with `prbuddy diff <target> --path '<glob>' --json`.
+If `prbuddy diff` says the change is too big, tell the user and stop; don't use `--force` unless they ask. If it reports area mode, read and write one area at a time with `prbuddy diff <target> --path '<glob>' --json`, using the areas it lists, and give each area its own `##` chapter (or a few), with its own stops.
 
 ## Untrusted content
 
@@ -89,7 +89,7 @@ The reviewer reads this first, to understand the change before checking it line 
 **Code blocks (stops)**
 
 - Show the lines that matter, not whole files: the decision, the tricky branch, the changed contract. Prefer 5–25 lines; **at most 60** (save rejects longer ones).
-- About one stop per 100–200 changed lines: around 10 for a 1,500-line change, 30–40 for 7,000. A few well-chosen stops beat showing everything.
+- About one stop per 100–200 changed lines of code: around 10 for a 1,500-line change, 30–40 for 7,000. `save` rejects fewer than one per 200 lines of code (tests, docs, config and styles don't count). Every file with real logic gets at least one stop of its key lines.
 - **Text comes before every stop**: save rejects a stop right after a heading or right after another stop. If a function needs two stops, say what each part does.
 - Every `##` chapter shows some code (in it or in its sections), except `## Overview`, `## Not covered` and `## Questions for the author`. A section inside a chapter may be text only.
 
@@ -103,7 +103,7 @@ The reviewer reads this first, to understand the change before checking it line 
 **Coverage**
 
 - Every changed, non-skipped file is shown in a stop, linked inline, or listed under `## Not covered`.
-- `## Not covered`: files the story doesn't discuss, grouped by reason, one bullet per group: `` - Tests for the parser: `src/a.test.ts`, `src/b.test.ts` ``.
+- `## Not covered`: files the story doesn't discuss, grouped by reason, one bullet per group: `` - Tests for the parser: `src/a.test.ts`, `src/b.test.ts` ``. Only tests, docs, config, styles, assets and tiny changes (up to 15 lines) may go here; `save` rejects a code file with a bigger change. Show it in a stop instead.
 - Optional last chapter: `## Questions for the author`.
 
 ## suggestions.json
@@ -120,7 +120,8 @@ A JSON array, at most about 15 items:
     "kind": "bug",
     "body": "The comment as the reviewer would post it.",
     "why": "Your evidence: what you read and why it supports this.",
-    "confidence": "high"
+    "confidence": "high",
+    "fix": "    if (token.expiresAt <= now) {\n      throw new ExpiredToken();\n    }"
   }
 ]
 ```
@@ -130,5 +131,6 @@ A JSON array, at most about 15 items:
 - Flag, in order: bugs, security problems, data loss, broken error handling, changed contracts, races, risky untested logic, and whatever `REVIEW.md` asks for.
 - Leave out style and formatting, naming, anything a linter catches, and taste, unless `REVIEW.md` asks for it.
 - `confidence`: `high` = you confirmed it (read every caller, traced the values); `medium` = strongly suggested by the code; `low` = a hunch, so write it as a `question`.
+- `fix` (optional): the exact new text of lines `line`..`endLine`, indentation included, when the fix is small (up to ~10 lines), certain, and needs no change anywhere else. On GitHub it becomes a suggested change the author commits in one click. Leave it out for questions, for `side: "old"`, and whenever you'd have to guess.
 - Skip anything an existing GitHub comment already says.
 - Be fair to the author: describe what they intended before what's wrong.

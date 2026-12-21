@@ -18,7 +18,7 @@ export interface AgentRun {
   emit: (event: StreamEvent) => void;
 }
 
-export interface AgentResult {
+interface AgentResult {
   sessionId?: string;
   text: string;
 }
@@ -31,7 +31,7 @@ export interface Agent {
 
 export type Decision = { allow: true } | { allow: false; reason: string };
 
-const READ_TOOLS = new Set(['Read', 'Glob', 'Grep', 'LS', 'NotebookRead', 'TodoWrite']);
+const READ_TOOLS = new Set(['Read', 'Glob', 'Grep', 'LS', 'NotebookRead']);
 const WRITE_TOOLS = new Set(['Write', 'Edit', 'MultiEdit']);
 const SHELL_META = /[;&|`$<>(){}\n\\]/;
 
@@ -46,6 +46,13 @@ export function allowCommand(mode: Mode, command: string): Decision {
   return { allow: false, reason: `only \`prbuddy show|diff|grep${mode === 'generate' ? '|save' : ''}\` may run here` };
 }
 
+/** May the agent read here? Only inside the repo: you agreed to send this repo's code, not the rest of your disk. */
+export function allowRead(root: string, path: string): Decision {
+  const full = resolve(root, path);
+  if (!path.startsWith('~') && (full === root || full.startsWith(root + sep))) return { allow: true };
+  return { allow: false, reason: `read only inside the repo (${root})` };
+}
+
 /** May the agent write this file? Only in a review's draft folder (.prbuddy/reviews/<id>/draft/), and only while generating. */
 export function allowWrite(mode: Mode, root: string, path: string): Decision {
   if (mode !== 'generate') return { allow: false, reason: 'Ask is read-only' };
@@ -57,11 +64,16 @@ export function allowWrite(mode: Mode, root: string, path: string): Decision {
 }
 
 /**
- * The permission policy, enforced by prbuddy rather than by the prompt (spec 7.2): read anything,
+ * The permission policy, enforced by prbuddy rather than by the prompt (spec 7.2): read inside the repo,
  * run prbuddy's read commands, write drafts while generating. Everything else is denied.
  */
 export function decide(mode: Mode, root: string, tool: string, input: Record<string, unknown>): Decision {
-  if (READ_TOOLS.has(tool)) return { allow: true };
+  if (tool === 'TodoWrite') return { allow: true };
+  if (READ_TOOLS.has(tool)) {
+    // Glob's pattern can be a path of its own (`/etc/**`, `../**`).
+    const paths = [input.file_path ?? input.notebook_path ?? input.path ?? '', tool === 'Glob' ? input.pattern : ''];
+    return paths.map((p) => allowRead(root, String(p ?? ''))).find((d) => !d.allow) ?? { allow: true };
+  }
   if (tool === 'Bash') return allowCommand(mode, String(input.command ?? ''));
   if (WRITE_TOOLS.has(tool)) return allowWrite(mode, root, String(input.file_path ?? input.notebook_path ?? ''));
   return { allow: false, reason: `${tool} is not available in prbuddy ${mode}` };
@@ -73,8 +85,11 @@ function selfCommand(): string[] {
   return basename(exe).startsWith('bun') ? [exe, Bun.main] : [exe];
 }
 
-/** Puts a `prbuddy` shim first on PATH, so the agent runs this same prbuddy. */
-export async function agentEnv(root: string): Promise<Record<string, string>> {
+/**
+ * Puts a `prbuddy` shim first on PATH, so the agent runs this same prbuddy. `head` pins `prbuddy show|grep` to
+ * that commit (Ask: the saved review's), even when the branch has moved on since.
+ */
+export async function agentEnv(root: string, head?: string): Promise<Record<string, string>> {
   const bin = join(prbuddyDir(root), 'bin');
   await mkdir(bin, { recursive: true });
   const shim = join(bin, 'prbuddy');
@@ -84,6 +99,8 @@ export async function agentEnv(root: string): Promise<Record<string, string>> {
   const env: Record<string, string> = {};
   for (const [k, v] of Object.entries(process.env)) if (v !== undefined) env[k] = v;
   env.PATH = `${bin}:${process.env.PATH ?? ''}`;
+  delete env.PRBUDDY_HEAD;
+  if (head) env.PRBUDDY_HEAD = head;
   return env;
 }
 

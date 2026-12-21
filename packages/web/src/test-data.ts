@@ -68,7 +68,7 @@ export const review: ReviewData = {
   threads: [],
 };
 
-export const list: Result<'list'> = {
+const list: Result<'list'> = {
   reviews: [{ id: 'branch-feat-x', title: 'Add b', headSha: 'b'.repeat(40), createdAt: '', read: 0, stops: 1 }],
   openPrs: [],
   requested: [],
@@ -78,15 +78,15 @@ export const list: Result<'list'> = {
   ghError: 'gh: not logged in',
 };
 
-/** Answers the app's API calls from the data above; records what was called. */
-export function fakeApi(calls: { name: string; body: unknown }[] = []) {
+/** Answers the app's API calls from the data above (or `data`); records what was called. */
+export function fakeApi(calls: { name: string; body: unknown }[] = [], data: { review?: ReviewData } = {}) {
   globalThis.fetch = (async (input: RequestInfo | URL, init?: RequestInit) => {
     const name = String(input)
       .replace(/^.*\/api\//, '')
       .replaceAll('/', ' ');
     calls.push({ name, body: JSON.parse(String(init?.body ?? '{}')) });
-    const data = name === 'review' ? review : name === 'list' ? list : {};
-    return new Response(JSON.stringify(data), { headers: { 'content-type': 'application/json' } });
+    const result = name === 'review' ? (data.review ?? review) : name === 'list' ? list : {};
+    return new Response(JSON.stringify(result), { headers: { 'content-type': 'application/json' } });
   }) as typeof fetch;
   return calls;
 }

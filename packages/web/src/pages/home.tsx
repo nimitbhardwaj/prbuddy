@@ -154,6 +154,9 @@ export function HomePage() {
   const [query, setQuery] = useState('');
   const gen = useGenerate();
   const rows = useMemo(() => (list.data ? toRows(list.data) : null), [list.data]);
+  // Until you pick a tab: the first one with something in it, once the list has loaded.
+  const [tab, setTab] = useState<string>();
+  const firstTab = !rows || rows.requested.length > 0 ? 'requested' : rows.open.length > 0 ? 'open' : 'branches';
   const saved = new Map((list.data?.reviews ?? []).map((r) => [r.id, r]));
   const filter = (rs: Row[]) => rs.filter((r) => `${r.title} ${r.sub}`.toLowerCase().includes(query.toLowerCase()));
   const tabs = [
@@ -179,9 +182,7 @@ export function HomePage() {
           <Kbd>⌘K</Kbd> jump · <Kbd>?</Kbd> keys
         </span>
       </header>
-      <Tabs.Root
-        defaultValue={rows && rows.requested.length === 0 ? (rows.open.length ? 'open' : 'branches') : 'requested'}
-      >
+      <Tabs.Root value={tab ?? firstTab} onValueChange={setTab}>
         <div className="mb-3 flex items-center gap-3">
           <Tabs.List className="flex gap-1 rounded-lg border border-line bg-panel p-1">
             {tabs.map((t) => (

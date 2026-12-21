@@ -22,6 +22,8 @@ export const claudeCliAgent: Agent = {
   async run(run) {
     const bin = process.env.PRBUDDY_CLAUDE ?? 'claude';
     const args = [bin, '-p', '--output-format', 'stream-json', '--verbose', '--permission-mode', 'dontAsk'];
+    // Like the SDK's `settingSources: []`: your own allow rules must not widen what the agent may do here.
+    args.push('--setting-sources', '');
     args.push('--allowedTools', ...allowedTools(run.mode));
     if (run.sessionId) args.push('--resume', run.sessionId);
     let proc: Bun.Subprocess<'pipe', 'pipe', 'pipe'>;
@@ -47,7 +49,7 @@ export const claudeCliAgent: Agent = {
     }
     const [code, err] = await Promise.all([proc.exited, new Response(proc.stderr).text()]);
     if (code !== 0 || state.error)
-      throw new PrbuddyError('external', `claude: ${state.error ?? err.trim() ?? `exit ${code}`}`);
+      throw new PrbuddyError('external', `claude: ${state.error || err.trim() || `exit ${code}`}`);
     return { sessionId: state.sessionId, text: state.text };
   },
 };

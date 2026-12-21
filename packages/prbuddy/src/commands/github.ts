@@ -5,7 +5,7 @@ import { currentHead } from '@/commands/status';
 import { PrbuddyError } from '@/core/errors';
 import { apiArgs, gh, repoFromPrUrl } from '@/core/gh';
 import { buildReview, mergeGithubComments, pullGithubComments } from '@/core/github';
-import { loadComments, saveComments, withLock } from '@/core/store';
+import { type Comment, loadComments, saveComments, withLock } from '@/core/store';
 import { targetOptions, targetShape } from '@/core/target';
 
 function prOf(r: StoredReview) {
@@ -51,11 +51,15 @@ export const ghPush = defineCommand({
     const r = await openReview(root, args);
     const pr = prOf(r);
     const comments = await loadComments(root, r.id);
-    const { payload, included } = buildReview(comments, r.meta.headSha, args.submit);
+    const { payload, included, outdated } = buildReview(comments, r.meta.headSha, args.submit);
     const replies = comments.filter(
       (c) => c.status === 'kept' && c.source !== 'github' && c.replyTo?.startsWith('gh-'),
     );
-    const preview = { review: payload, replies: replies.map((c) => ({ replyTo: c.replyTo, body: c.body })) };
+    const preview = {
+      review: payload,
+      replies: replies.map((c) => ({ replyTo: c.replyTo, body: c.body })),
+      outdated: outdated.map((c) => ({ id: c.id, path: c.path, line: c.line, body: c.body })),
+    };
     if (args.dryRun) return { posted: false, ...preview };
     if (included.length === 0 && replies.length === 0)
       throw new PrbuddyError('bad_request', 'nothing to push: keep some comments first');
@@ -67,12 +71,21 @@ export const ghPush = defineCommand({
       );
     }
     const ref = repoFromPrUrl(pr.url);
+    // Each post is marked as soon as it lands, so a retry after a failure doesn't post it twice.
+    const markPushed = (posted: Comment[]) =>
+      withLock(r.dir, async () => {
+        const ids = new Set(posted.map((c) => c.id));
+        const fresh = await loadComments(root, r.id);
+        for (const c of fresh) if (ids.has(c.id)) c.status = 'pushed';
+        await saveComments(root, r.id, fresh);
+      });
     if (included.length > 0) {
       await gh(
         root,
         [...apiArgs(ref, `pulls/${pr.number}/reviews`), '--method', 'POST', '--input', '-'],
         JSON.stringify(payload),
       );
+      await markPushed(included);
     }
     // GitHub's review API can't hold replies; they are posted one by one, right away.
     for (const c of replies) {
@@ -84,13 +97,8 @@ export const ghPush = defineCommand({
         '-f',
         `body=${c.body}`,
       ]);
+      await markPushed([c]);
     }
-    const pushed = new Set([...included, ...replies].map((c) => c.id));
-    await withLock(r.dir, async () => {
-      const fresh = await loadComments(root, r.id);
-      for (const c of fresh) if (pushed.has(c.id)) c.status = 'pushed';
-      await saveComments(root, r.id, fresh);
-    });
     return { posted: true, ...preview };
   },
   format: (r) =>

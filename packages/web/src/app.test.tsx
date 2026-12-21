@@ -1,17 +1,17 @@
 import { afterEach, describe, expect, mock, test } from 'bun:test';
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
 import { createMemoryHistory, RouterProvider } from '@tanstack/react-router';
-import { act, cleanup, fireEvent, render, renderHook, screen, waitFor } from '@testing-library/react';
+import { act, cleanup, fireEvent, render, renderHook, screen, waitFor, within } from '@testing-library/react';
 import { mockAllIsIntersecting, setupIntersectionMocking } from 'react-intersection-observer/test-utils';
 import { createAppRouter } from '~/router';
 import { useTheme, useUi } from '~/store';
-import { fakeApi } from '~/test-data';
+import { fakeApi, review } from '~/test-data';
 
 setupIntersectionMocking(mock as never);
 afterEach(cleanup);
 
-function open(path: string) {
-  const calls = fakeApi();
+function open(path: string, data: Parameters<typeof fakeApi>[1] = {}) {
+  const calls = fakeApi([], data);
   const router = createAppRouter(createMemoryHistory({ initialEntries: [path] }));
   render(
     <QueryClientProvider client={new QueryClient({ defaultOptions: { queries: { retry: false } } })}>
@@ -40,6 +40,29 @@ describe('brief', () => {
     expect(screen.getByText('1 skipped')).toBeTruthy();
     expect(screen.getByText(/Written by AI/)).toBeTruthy();
     expect(screen.getByText('src/b.ts:1').closest('a')?.getAttribute('href')).toContain('/files');
+    expect(screen.getByText(/5 min to review/)).toBeTruthy();
+  });
+});
+
+describe('after new commits', () => {
+  const c = { ...review.files[0], path: 'src/c.ts' } as (typeof review.files)[number];
+  const since = {
+    ...review,
+    meta: { ...review.meta, since: { headSha: 'c'.repeat(40), files: ['src/b.ts'] } },
+    files: [...review.files, c],
+  };
+  test('the brief links to the files changed since the last review', async () => {
+    open('/r/branch-feat-x/brief', { review: since });
+    const chip = await screen.findByText(/1 changed since ccccccc/);
+    expect(chip.closest('a')?.getAttribute('href')).toContain('since=true');
+  });
+  test('Files can show only those, and back', async () => {
+    open('/r/branch-feat-x/files?since=true', { review: since });
+    const toggle = await screen.findByRole('button', { name: /1 changed since last review/ });
+    expect(toggle.getAttribute('aria-pressed')).toBe('true');
+    expect(screen.queryByTitle('src/c.ts')).toBeNull();
+    fireEvent.click(toggle);
+    expect(await screen.findByTitle('src/c.ts')).toBeTruthy();
   });
 });
 
@@ -73,8 +96,61 @@ describe('walkthrough', () => {
 });
 
 describe('files', () => {
+  /** Waits for the file sections, then scrolls every diff into view. */
+  const scrolled = async () => {
+    await waitFor(() => expect(document.querySelector('[data-file]')).toBeTruthy());
+    act(() => mockAllIsIntersecting(true));
+  };
+  const two = {
+    ...review,
+    files: [...review.files, { ...review.files[0], path: 'src/c.ts' } as (typeof review.files)[number]],
+  };
+
+  test('every file is on one page, one after another; diffs load as you reach them', async () => {
+    open('/r/branch-feat-x/files', { review: two });
+    await waitFor(() => expect(document.querySelectorAll('[data-file]')).toHaveLength(3));
+    expect([...document.querySelectorAll('[data-file]')].map((e) => e.getAttribute('data-file'))).toEqual([
+      'src/b.ts',
+      'src/c.ts',
+      'bun.lock',
+    ]);
+    expect(document.querySelector('[data-line-new-num="1"]')).toBeNull();
+    act(() => mockAllIsIntersecting(true));
+    expect(document.querySelectorAll('[data-file="src/c.ts"] [data-line-new-num="1"]').length).toBeGreaterThan(0);
+  });
+
+  test('picking a file in the list scrolls to it', async () => {
+    const seen: string[] = [];
+    const original = Element.prototype.scrollIntoView;
+    Element.prototype.scrollIntoView = function (this: Element) {
+      seen.push(this.getAttribute('data-file') ?? '');
+    };
+    try {
+      open('/r/branch-feat-x/files', { review: two });
+      fireEvent.click(await screen.findByTitle('src/c.ts'));
+      await waitFor(() => expect(seen).toContain('src/c.ts'));
+    } finally {
+      Element.prototype.scrollIntoView = original;
+    }
+  });
+
+  test('reviewed and skipped files start folded', async () => {
+    open('/r/branch-feat-x/files', { review: { ...two, progress: { readStops: [], reviewedFiles: ['src/b.ts'] } } });
+    await scrolled();
+    expect(document.querySelector('[data-file="src/b.ts"] [data-line-new-num="1"]')).toBeNull();
+    expect(document.querySelector('[data-file="src/c.ts"] [data-line-new-num="1"]')).toBeTruthy();
+    const b = document.querySelector('[data-file="src/b.ts"]') as HTMLElement;
+    fireEvent.click(within(b).getByRole('button', { name: 'Expand' }));
+    act(() => mockAllIsIntersecting(true));
+    expect(b.querySelector('[data-line-new-num="1"]')).toBeTruthy();
+    expect(
+      within(document.querySelector('[data-file="bun.lock"]') as HTMLElement).getByRole('button', { name: 'Expand' }),
+    ).toBeTruthy();
+  });
+
   test('keeping a suggestion calls comment keep', async () => {
     const { calls } = open('/r/branch-feat-x/files');
+    await scrolled();
     fireEvent.click(await screen.findByRole('button', { name: /Keep/ }));
     await waitFor(() =>
       expect(calls.find((c) => c.name === 'comment keep')?.body).toEqual({ id: 's1', review: 'branch-feat-x' }),
@@ -83,6 +159,7 @@ describe('files', () => {
 
   test('dragging down the line numbers comments on the range', async () => {
     const { calls } = open('/r/branch-feat-x/files');
+    await scrolled();
     await screen.findByRole('button', { name: /Keep/ });
     const num = (n: number) => document.querySelector(`[data-line-new-num="${n}"]`) as Element;
     fireEvent.mouseDown(num(1));
@@ -105,14 +182,28 @@ describe('files', () => {
     );
   });
 
+  test('a suggested change shows under its comment', async () => {
+    const withFix = { ...review, comments: review.comments.map((c) => ({ ...c, fix: 'export const b = 2;' })) };
+    open('/r/branch-feat-x/files', { review: withFix });
+    await scrolled();
+    expect(await screen.findByText(/Suggested change/)).toBeTruthy();
+    expect(screen.getByText('export const b = 2;')).toBeTruthy();
+  });
+
   test('skipped files are grouped and collapsed', async () => {
     open('/r/branch-feat-x/files');
     expect(await screen.findByText(/Skipped \(1\)/)).toBeTruthy();
-    expect(screen.queryByText('bun.lock')).toBeNull();
+    expect(within(document.querySelector('aside') as HTMLElement).queryByText('bun.lock')).toBeNull();
   });
 });
 
 describe('home', () => {
+  test('opens on the first tab that has something in it', async () => {
+    open('/');
+    await screen.findByText(/Ready · 0\/1 read/);
+    expect(screen.getByRole('tab', { name: /Local branches/ }).getAttribute('aria-selected')).toBe('true');
+  });
+
   test('saved review shows Open; gh hint when not signed in', async () => {
     open('/');
     fireEvent.mouseDown(await screen.findByRole('tab', { name: /Local branches/ }));

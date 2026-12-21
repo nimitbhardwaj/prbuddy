@@ -3,7 +3,7 @@ import type { Result } from '~/api';
 export type ReviewData = Result<'review'>;
 export type ReviewFile = ReviewData['files'][number];
 export type Comment = ReviewData['comments'][number];
-export type Hunk = ReviewFile['hunks'][number];
+type Hunk = ReviewFile['hunks'][number];
 
 const LANGS: Record<string, string> = {
   ts: 'typescript',
@@ -91,7 +91,7 @@ function sliceHunk(h: Hunk, r: { start: number; end: number; side: 'new' | 'old'
   };
 }
 
-export const REF_RE = /^([^\s:`]+):(\d+)(?:-(\d+))?$/;
+const REF_RE = /^([^\s:`]+):(\d+)(?:-(\d+))?$/;
 
 export function parseRef(text: string): { path: string; line: number; end?: number } | null {
   const m = REF_RE.exec(text.trim());
@@ -106,6 +106,15 @@ export function riskOf(brief: string): 'low' | 'medium' | 'high' | null {
 }
 
 export const shortSha = (sha: string) => sha.slice(0, 7);
+
+/**
+ * Rough time to review changed lines with care: about 300 an hour. SmartBear's study of 2,500 reviews at Cisco
+ * found the best defect detection below ~300 lines an hour, and a drop after 60–90 minutes of reviewing.
+ */
+export function reviewTime(lines: number): string {
+  const minutes = Math.max(5, Math.round(((lines / 300) * 60) / 5) * 5);
+  return minutes < 90 ? `${minutes} min` : `${Math.round(minutes / 30) / 2} h`;
+}
 
 /** Line comments grouped for a diff: `${side}:${line}` → thread roots (with replies). */
 export function threadsByLine(comments: Comment[], path: string): Map<string, Comment[]> {

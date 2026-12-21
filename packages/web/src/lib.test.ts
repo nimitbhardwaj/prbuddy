@@ -1,5 +1,6 @@
 import { describe, expect, test } from 'bun:test';
-import { langOf, parseRef, patchOf, riskOf, scopeToHunk, threadsByLine } from '~/lib';
+import { stream } from '~/api';
+import { langOf, parseRef, patchOf, reviewTime, riskOf, scopeToHunk, threadsByLine } from '~/lib';
 import { review } from '~/test-data';
 
 const file = review.files[0];
@@ -116,4 +117,33 @@ describe('scopeToHunk', () => {
   test('a range inside one hunk is unchanged', () => {
     expect(scopeToHunk(twoHunks, sel(22, 24))).toEqual(sel(22, 24));
   });
+});
+
+test('review time: about 300 changed lines an hour', () => {
+  expect([2, 120, 300, 900].map(reviewTime)).toEqual(['5 min', '25 min', '60 min', '3 h']);
+});
+
+test('stream: server events split across chunks, then the result', async () => {
+  const sse = [
+    'data: {"type":"text","text":"Hel"}\n\n',
+    'data: {"type":"tool","name":"Read","detail":"a.ts"}\n\n',
+    'data: {"type":"text","text":"lo"}\n\n',
+    'data: {"type":"done","result":{"threadId":"t","answer":"Hello"}}\n\n',
+  ].join('');
+  const bytes = new TextEncoder().encode(sse);
+  globalThis.fetch = (async () =>
+    new Response(
+      new ReadableStream({
+        start(c) {
+          for (let i = 0; i < bytes.length; i += 7) c.enqueue(bytes.slice(i, i + 7));
+          c.close();
+        },
+      }),
+    )) as unknown as typeof fetch;
+  const text: string[] = [];
+  const result = await stream('ask', { review: 'x', question: 'q' }, (e) => {
+    if (e.type === 'text') text.push(e.text);
+  });
+  expect(text.join('')).toBe('Hello');
+  expect(result).toEqual({ threadId: 't', answer: 'Hello' });
 });

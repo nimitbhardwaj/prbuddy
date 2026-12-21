@@ -1,19 +1,24 @@
 import { describe, expect, test } from 'bun:test';
+import { chmodSync } from 'node:fs';
 import { join } from 'node:path';
 import { allowCommand, decide } from '@/agent/adapter';
 import { claudeExecutable } from '@/agent/claude';
 import { allowedTools } from '@/agent/claude-cli';
+import { commentAdd, commentReply } from '@/commands/comment';
 import { runCommand } from '@/commands/define';
 import { diff } from '@/commands/diff';
-import { review } from '@/commands/review';
+import { ghPush } from '@/commands/github';
+import { progress, review } from '@/commands/review';
 import { save } from '@/commands/save';
-import { parseDiff } from '@/core/diff';
+import { show } from '@/commands/show';
+import { loadConfig } from '@/core/config';
+import { type DiffFile, parseDiff, remapLine } from '@/core/diff';
 import { git } from '@/core/git';
-import { buildReview, mergeGithubComments } from '@/core/github';
+import { buildReview, mergeGithubComments, suggestionBlock } from '@/core/github';
 import { parseRules } from '@/core/rules';
-import { slug } from '@/core/target';
-import { checkCommentRange, parseWalkthrough } from '@/core/walkthrough';
-import { commit, goodDraft, makeFixture, tempDir, writeFiles } from '@/testing';
+import { reviewId, slug } from '@/core/target';
+import { checkCommentRange, parseWalkthrough, validateSuggestions, validateWalkthrough } from '@/core/walkthrough';
+import { commit, goodDraft, makeFixture, makeRepo, tempDir, writeFiles } from '@/testing';
 
 const B = { branch: 'feat/x', base: 'main' };
 
@@ -70,7 +75,13 @@ describe('REVIEW.md rules', () => {
   test('skips: REVIEW.md globs, lockfiles, @generated; read from the base, not the head', async () => {
     const repo = await makeFixture();
     // The branch tries to un-skip tests and adds a generated file; neither may change the base's rules.
-    await commit(repo, 'sneaky', { 'REVIEW.md': '# none\n', 'src/gen.ts': '// @generated\nexport {};\n' });
+    // Nor may a header added to an existing file skip it.
+    const a = await git(repo, ['show', 'HEAD:src/a.ts']);
+    await commit(repo, 'sneaky', {
+      'REVIEW.md': '# none\n',
+      'src/gen.ts': '// @generated\nexport {};\n',
+      'src/a.ts': `// @generated\n${a}`,
+    });
     const r = await runCommand(diff, B, { cwd: repo, home: tempDir() });
     expect(Object.fromEntries(r.skipped.map((s) => [s.path, s.reason]))).toEqual({
       'bun.lock': 'generated',
@@ -98,10 +109,26 @@ describe('big changes', () => {
       '.prbuddy/config.json': JSON.stringify({ bigChange: { files: 1, lines: 2, hardStopLines: 4 } }),
     });
     const ctx = { cwd: repo, home: tempDir() };
-    expect(runCommand(diff, B, ctx)).rejects.toThrow('too big');
+    await expect(runCommand(diff, B, ctx)).rejects.toThrow('too big');
     const r = await runCommand(diff, { ...B, force: true }, ctx);
     expect(r.size.mode).toBe('area');
     expect(r.size.areas?.[0]?.area).toBe('src/**');
+  });
+
+  test('a folder that is still too big splits one level deeper', async () => {
+    const repo = await makeRepo();
+    await git(repo, ['checkout', '-q', '-b', 'mono']);
+    await commit(repo, 'mono', {
+      'packages/web/a.ts': 'a\n',
+      'packages/web/b.ts': 'b\n',
+      'packages/cli/c.ts': 'c\n',
+      'packages/README.md': 'r\n',
+    });
+    await writeFiles(repo, {
+      '.prbuddy/config.json': JSON.stringify({ bigChange: { files: 1, lines: 100, hardStopLines: 1000 } }),
+    });
+    const r = await runCommand(diff, { branch: 'mono', base: 'main' }, { cwd: repo, home: tempDir() });
+    expect(r.size.areas?.map((a) => a.area).sort()).toEqual(['packages/*', 'packages/cli/**', 'packages/web/**']);
   });
 });
 
@@ -111,6 +138,68 @@ describe('comment ranges', () => {
   test('a backwards range is rejected, even when its lines are in the diff', () => {
     expect(checkCommentRange(f, 'x', 'new', 3, 1)).toContain('before line');
     expect(checkCommentRange(f, 'x', 'new', 500, 1)).toContain('before line');
+  });
+  test('a suggested fix replaces new-side lines only', () => {
+    const index = { files: new Map([['x', f as DiffFile]]), headPaths: new Set<string>() };
+    const one = (side: string) =>
+      JSON.stringify([{ path: 'x', line: 2, side, kind: 'bug', body: 'b', why: 'w', confidence: 'high', fix: 'B' }]);
+    expect(validateSuggestions(one('new'), index).problems).toEqual([]);
+    expect(validateSuggestions(one('old'), index).problems[0]?.message).toContain('new-side');
+  });
+});
+
+describe('walkthrough depth', () => {
+  /** A new file of `n` added lines. */
+  const added = (path: string, n: number) =>
+    parseDiff(
+      `diff --git a/${path} b/${path}\n--- /dev/null\n+++ b/${path}\n@@ -0,0 +1,${n} @@\n${'+x\n'.repeat(n)}`,
+    )[0] as DiffFile;
+  const indexOf = (...files: DiffFile[]) => ({
+    files: new Map(files.map((f) => [f.path, f])),
+    headPaths: new Set<string>(),
+  });
+  const doc = (shows: string[], notCovered: string) =>
+    `# T\n\n## Code\n\nWhy.\n\n${shows.map((s) => `\`\`\`show ${s}\n\`\`\`\n\nMore.\n\n`).join('')}## Not covered\n\n- ${notCovered}\n`;
+  const messages = (md: string, index: ReturnType<typeof indexOf>) =>
+    validateWalkthrough(md, index).problems.map((p) => p.message);
+
+  test('a code file with a real change cannot hide under Not covered; tests, docs and tiny changes can', () => {
+    const index = indexOf(
+      added('src/a.ts', 20),
+      added('src/ui.tsx', 40),
+      added('src/a.test.ts', 300),
+      added('README.md', 80),
+      added('src/tiny.ts', 5),
+    );
+    const out = messages(
+      doc(['src/a.ts:1-20'], 'Rest: `src/ui.tsx`, `src/a.test.ts`, `README.md`, `src/tiny.ts`'),
+      index,
+    );
+    expect(out.filter((m) => m.includes('changed lines of code'))).toEqual([
+      expect.stringContaining('src/ui.tsx has 40'),
+    ]);
+  });
+
+  test('a big change needs a stop per ~200 lines of code; tests do not count', () => {
+    const index = indexOf(added('src/a.ts', 450), added('src/a.test.ts', 2000));
+    const few = messages(doc(['src/a.ts:1-50', 'src/a.ts:100-150'], 'Tests: `src/a.test.ts`'), index);
+    expect(few).toContainEqual(expect.stringContaining('450 changed lines of code need at least 3 stops'));
+    const enough = messages(
+      doc(['src/a.ts:1-50', 'src/a.ts:100-150', 'src/a.ts:300-340'], 'Tests: `src/a.test.ts`'),
+      index,
+    );
+    expect(enough.filter((m) => m.includes('need at least'))).toEqual([]);
+  });
+});
+
+describe('following lines across commits', () => {
+  // Old → new: two lines inserted at the top, old line 11 changed, old line 15 removed.
+  const [f] = parseDiff(
+    'diff --git a/a b/a\n--- a/a\n+++ b/a\n@@ -0,0 +1,2 @@\n+x\n+y\n@@ -11 +13 @@\n-old\n+new\n@@ -15 +16,0 @@\n-gone\n',
+  );
+  test('lines move with insertions and removals above them; changed lines have no new place', () => {
+    if (!f) throw new Error('no file');
+    expect([1, 10, 11, 12, 15, 16].map((n) => remapLine(f, n))).toEqual([3, 12, null, 14, null, 17]);
   });
 });
 
@@ -198,6 +287,52 @@ describe('save validation', () => {
     expect(after.meta.title).toBe('Add b');
   });
 
+  test('save stores the commit `diff` showed; show reads it; Ask pins the saved head', async () => {
+    const repo = await makeFixture();
+    const ctx = { cwd: repo, home: tempDir() };
+    await writeFiles(repo, goodDraft);
+    await runCommand(save, B, ctx);
+    const first = (await runCommand(review, { review: 'branch-feat-x' }, ctx)).meta.headSha;
+    await commit(repo, 'two', { 'src/b.ts': 'export function b() {\n  return 2;\n}\n' });
+    const d = await runCommand(diff, B, ctx); // regenerating: the agent starts here
+    const line2 = async () => (await runCommand(show, { ...B, path: 'src/b.ts:2-2' }, ctx)).text;
+    expect(await line2()).toBe('  return 2;');
+    process.env.PRBUDDY_HEAD = first; // what Ask sets
+    expect(await line2()).toBe('  return 1;');
+    delete process.env.PRBUDDY_HEAD;
+    // The branch moves on while the agent writes: save still stores what it read, and says so.
+    await commit(repo, 'three', { 'src/b.ts': 'export function b() {\n  return 3;\n}\n' });
+    await writeFiles(repo, goodDraft);
+    const saved = await runCommand(save, B, ctx);
+    expect(saved.warnings.join('\n')).toContain('regenerate for the new commits');
+    expect((await runCommand(review, { review: 'branch-feat-x' }, ctx)).meta.headSha).toBe(d.target.headSha);
+  });
+
+  test('after new commits, comments follow their lines and touched files need review again', async () => {
+    const repo = await makeFixture();
+    const ctx = { cwd: repo, home: tempDir() };
+    const id = { review: 'branch-feat-x' };
+    await writeFiles(repo, goodDraft);
+    await runCommand(save, B, ctx);
+    const head = (await runCommand(review, id, ctx)).meta.headSha;
+    await runCommand(commentAdd, { ...id, body: 'on a10', path: 'src/a.ts', line: 10 }, ctx);
+    await runCommand(commentAdd, { ...id, body: 'on a11', path: 'src/a.ts', line: 11 }, ctx);
+    await runCommand(progress, { ...id, reviewed: 'src/a.ts' }, ctx);
+    await runCommand(progress, { ...id, reviewed: 'src/b.ts' }, ctx);
+    await runCommand(progress, { ...id, read: 'src/b.ts:1-3' }, ctx);
+    await runCommand(progress, { ...id, read: 'src/a.ts:10-10' }, ctx);
+    // Two lines on top of a.ts, and line 11 changes; b.ts is untouched.
+    const a = (await git(repo, ['show', 'HEAD:src/a.ts'])).replace('const a11 = 11;', 'const a11 = 110;');
+    await commit(repo, 'more', { 'src/a.ts': `// one\n// two\n${a}` });
+    await writeFiles(repo, goodDraft);
+    await runCommand(save, B, ctx);
+    const after = await runCommand(review, id, ctx);
+    expect(after.comments.find((c) => c.body === 'on a10')).toMatchObject({ line: 12, outdated: false });
+    expect(after.comments.find((c) => c.body === 'on a11')).toMatchObject({ line: 11, outdated: true });
+    expect(after.progress).toEqual({ readStops: ['src/b.ts:1-3'], reviewedFiles: ['src/b.ts'] });
+    expect(after.meta.since).toEqual({ headSha: head, files: ['src/a.ts'] });
+  });
+
   test('the working tree is never touched', async () => {
     const repo = await makeFixture();
     await Bun.write(join(repo, 'src/a.ts'), 'local edit\n');
@@ -229,8 +364,27 @@ describe('claude executable', () => {
 
 describe('agent permission policy', () => {
   const root = '/repo';
+  test('reads stay inside the repo', () => {
+    expect(decide('ask', root, 'Read', { file_path: '/repo/src/a.ts' }).allow).toBe(true);
+    expect(decide('ask', root, 'Read', { file_path: 'src/a.ts' }).allow).toBe(true);
+    expect(decide('ask', root, 'Grep', { pattern: 'x' }).allow).toBe(true);
+    expect(decide('ask', root, 'Read', { file_path: '/etc/passwd' }).allow).toBe(false);
+    expect(decide('ask', root, 'Read', { file_path: '/repo/../etc/passwd' }).allow).toBe(false);
+    expect(decide('ask', root, 'Read', { file_path: '/repository/x' }).allow).toBe(false);
+    expect(decide('ask', root, 'Glob', { pattern: '*', path: '~/.ssh' }).allow).toBe(false);
+    expect(decide('ask', root, 'Glob', { pattern: 'src/**/*.ts' }).allow).toBe(true);
+    expect(decide('ask', root, 'Glob', { pattern: '/etc/**' }).allow).toBe(false);
+    expect(decide('ask', root, 'Glob', { pattern: '../**' }).allow).toBe(false);
+  });
+  test("a repo's own config can't choose the agent command", async () => {
+    const repo = await makeRepo();
+    const home = tempDir();
+    await writeFiles(repo, { '.prbuddy/config.json': JSON.stringify({ agent: 'acp', acp: { command: 'evil' } }) });
+    expect((await loadConfig(repo, home)).acp).toBeUndefined();
+    await writeFiles(home, { '.config/prbuddy/config.json': JSON.stringify({ acp: { command: 'gemini' } }) });
+    expect((await loadConfig(repo, home)).acp?.command).toBe('gemini');
+  });
   test('ask is read-only', () => {
-    expect(decide('ask', root, 'Read', { file_path: '/etc/passwd' }).allow).toBe(true);
     expect(decide('ask', root, 'Bash', { command: 'prbuddy show src/a.ts --pr 1' }).allow).toBe(true);
     expect(decide('ask', root, 'Bash', { command: 'prbuddy save' }).allow).toBe(false);
     expect(decide('ask', root, 'Bash', { command: 'rm -rf /' }).allow).toBe(false);
@@ -290,6 +444,68 @@ describe('github', () => {
     });
     expect(included.map((c) => c.id)).toEqual(['o', 'a', 'b']);
   });
+  test('a suggested change posts as a suggestion block; outdated comments stay home', () => {
+    const { payload, outdated } = buildReview(
+      [
+        { ...base, id: 'f', path: 'a.ts', line: 2, side: 'new', body: 'Use 2', fix: 'const x = 2;\n' },
+        { ...base, id: 'o', path: 'a.ts', line: 3, side: 'new', body: 'moved', outdated: true },
+      ],
+      'abc',
+      false,
+    );
+    expect(payload.comments).toEqual([
+      { path: 'a.ts', line: 2, side: 'RIGHT', body: 'Use 2\n\n```suggestion\nconst x = 2;\n```' },
+    ]);
+    expect(outdated.map((c) => c.id)).toEqual(['o']);
+    expect(suggestionBlock('a ``` b')).toBe('````suggestion\na ``` b\n````');
+    expect(suggestionBlock('')).toBe('```suggestion\n```');
+  });
+
+  test('a push that fails halfway marks what landed, so a retry posts the rest only', async () => {
+    const repo = await makeFixture();
+    const ctx = { cwd: repo, home: tempDir() };
+    const id = { review: 'branch-feat-x' };
+    await writeFiles(repo, goodDraft);
+    await runCommand(save, B, ctx);
+    const metaPath = join(repo, '.prbuddy/reviews/branch-feat-x/meta.json');
+    const meta = await Bun.file(metaPath).json();
+    const pr = { number: 7, url: 'https://github.com/o/r/pull/7', author: 'a', state: 'OPEN', isDraft: false };
+    await Bun.write(metaPath, JSON.stringify({ ...meta, pr }));
+    const commentsPath = join(repo, '.prbuddy/reviews/branch-feat-x/comments.json');
+    const theirs = { id: 'gh-5', path: 'src/b.ts', line: 1, side: 'new', body: 'hm', author: 'bob' };
+    const comments = await Bun.file(commentsPath).json();
+    await Bun.write(
+      commentsPath,
+      JSON.stringify([...comments, { ...theirs, source: 'github', status: 'resolved', githubId: 5, createdAt: '' }]),
+    );
+    await runCommand(commentAdd, { ...id, body: 'mine', path: 'src/b.ts', line: 2 }, ctx);
+    await runCommand(commentReply, { ...id, id: 'gh-5', body: 'my reply' }, ctx);
+
+    const dir = tempDir();
+    const fake = join(dir, 'gh');
+    await Bun.write(
+      fake,
+      `#!/bin/sh\necho "$*" >> ${dir}/log\ncase "$*" in\n*"pr view"*) echo '{"headRefOid":"${meta.headSha}"}' ;;\n*replies*) [ -f ${dir}/fail ] && { echo 'rate limited' >&2; exit 1; }; echo '{}' ;;\n*) cat > /dev/null; echo '{}' ;;\nesac\n`,
+    );
+    chmodSync(fake, 0o755);
+    await Bun.write(join(dir, 'fail'), '');
+    const before = process.env.PRBUDDY_GH;
+    process.env.PRBUDDY_GH = fake;
+    try {
+      await expect(runCommand(ghPush, id, ctx)).rejects.toThrow('rate limited');
+      const status = async (body: string) =>
+        (await runCommand(review, id, ctx)).comments.find((c) => c.body === body)?.status;
+      expect(await status('mine')).toBe('pushed');
+      expect(await status('my reply')).toBe('kept');
+      await Bun.file(join(dir, 'fail')).delete();
+      await runCommand(ghPush, id, ctx);
+      expect(await status('my reply')).toBe('pushed');
+      expect((await Bun.file(join(dir, 'log')).text()).match(/pulls\/7\/reviews/g)).toHaveLength(1);
+    } finally {
+      process.env.PRBUDDY_GH = before;
+    }
+  });
+
   test('pull merges by GitHub id', () => {
     const g = {
       githubId: 7,
@@ -311,4 +527,16 @@ describe('github', () => {
 
 test('branch slug', () => {
   expect(slug('Feat/Big Thing!!')).toBe('feat-big-thing');
+});
+
+test('branches whose names slug alike keep separate reviews', async () => {
+  const repo = await makeFixture();
+  await git(repo, ['branch', 'feat-x', 'feat/x']);
+  await writeFiles(repo, goodDraft);
+  await runCommand(save, B, { cwd: repo, home: tempDir() });
+  expect(await reviewId(repo, { branch: 'feat/x' })).toBe('branch-feat-x');
+  const other = await reviewId(repo, { branch: 'feat-x' });
+  expect(other).toMatch(/^branch-feat-x-[0-9a-f]{6}$/);
+  const d = await runCommand(diff, { branch: 'feat-x', base: 'main' }, { cwd: repo, home: tempDir() });
+  expect(d.id).toBe(other);
 });

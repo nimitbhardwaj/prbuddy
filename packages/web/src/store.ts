@@ -67,7 +67,7 @@ const subscribe = (onChange: () => void) => {
 };
 
 /** The OS colour scheme, live. */
-export const useSystemTheme = (): 'dark' | 'light' =>
+const useSystemTheme = (): 'dark' | 'light' =>
   useSyncExternalStore(subscribe, () => (dark().matches ? 'dark' : 'light'));
 
 /** The theme to render, and a toggle between dark and light. */

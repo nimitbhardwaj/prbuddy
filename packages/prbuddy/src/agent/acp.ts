@@ -1,5 +1,5 @@
 import * as acp from '@agentclientprotocol/sdk';
-import { type Agent, type AgentRun, allowCommand, allowWrite, type Decision } from '@/agent/adapter';
+import { type Agent, type AgentRun, allowCommand, allowRead, allowWrite, type Decision } from '@/agent/adapter';
 import { PrbuddyError } from '@/core/errors';
 
 type PermissionRequest = acp.RequestPermissionRequest;
@@ -11,6 +11,7 @@ function decideAcp(run: AgentRun, req: PermissionRequest): Decision {
   switch (call.kind) {
     case 'read':
     case 'search':
+      return (call.locations ?? []).map((l) => allowRead(run.root, l.path)).find((d) => !d.allow) ?? { allow: true };
     case 'think':
       return { allow: true };
     case 'execute': {

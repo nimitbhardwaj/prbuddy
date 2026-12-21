@@ -3,11 +3,11 @@ import { dirname, join } from 'node:path';
 import lockfile from 'proper-lockfile';
 import { z } from 'zod';
 import { PrbuddyError } from '@/core/errors';
-import { REVIEW_ID } from '@/core/target';
+import { REVIEW_ID, type Target } from '@/core/target';
 
 export const sideSchema = z.enum(['new', 'old']);
 
-export const commentSchema = z.object({
+const commentSchema = z.object({
   id: z.string(),
   path: z.string().optional(),
   line: z.number().int().positive().optional(),
@@ -21,6 +21,8 @@ export const commentSchema = z.object({
   status: z.enum(['draft', 'kept', 'dismissed', 'pushed', 'resolved']),
   /** For suggestions: kind, evidence and confidence, shown only to the reviewer. */
   suggestion: z.object({ kind: z.string(), why: z.string(), confidence: z.string() }).optional(),
+  /** A suggested change: the exact new text of lines line..endLine (new side). On GitHub, a one-click commit. */
+  fix: z.string().optional(),
   githubId: z.number().optional(),
   outdated: z.boolean().optional(),
   createdAt: z.string(),
@@ -31,9 +33,8 @@ export const progressSchema = z.object({
   readStops: z.array(z.string()).default([]),
   reviewedFiles: z.array(z.string()).default([]),
 });
-export type Progress = z.infer<typeof progressSchema>;
 
-export const metaSchema = z.object({
+const metaSchema = z.object({
   id: z.string(),
   kind: z.enum(['pr', 'branch']),
   title: z.string(),
@@ -49,6 +50,8 @@ export const metaSchema = z.object({
   skipped: z.record(z.string(), z.enum(['review-md', 'generated'])),
   injection: z.array(z.object({ where: z.string(), text: z.string() })),
   rulesEdited: z.boolean(),
+  /** After a regenerate on new commits: the head reviewed before, and the changed files it touched since. */
+  since: z.object({ headSha: z.string(), files: z.array(z.string()) }).optional(),
   createdAt: z.string(),
 });
 export type Meta = z.infer<typeof metaSchema>;
@@ -62,6 +65,19 @@ export function reviewDir(root: string, id: string): string {
 
 /** Where the agent writes a review's brief, walkthrough and suggestions before `prbuddy save` checks and stores them. */
 export const draftDir = (root: string, id: string) => join(reviewDir(root, id), 'draft');
+
+/**
+ * The target `prbuddy diff` resolved, so `save` stores the commit the agent actually read, even if the branch
+ * or PR moves meanwhile. Kept beside the draft, not in it: the agent may write drafts, not this.
+ */
+const pinnedPath = (root: string, id: string) => join(reviewDir(root, id), 'draft-target.json');
+
+export const pinTarget = (root: string, target: Target) => writeJson(pinnedPath(root, target.id), target);
+
+export async function pinnedTarget(root: string, id: string): Promise<Target | null> {
+  const text = await readText(pinnedPath(root, id));
+  return text === null ? null : (JSON.parse(text) as Target);
+}
 
 /** Creates `.prbuddy/` with a `.gitignore` of `*`, so reviews never get committed. */
 export async function ensurePrbuddyDir(root: string): Promise<void> {
@@ -141,6 +157,7 @@ export async function listReviewIds(root: string): Promise<string[]> {
 
 export async function clearDraft(root: string, id: string): Promise<void> {
   await rm(draftDir(root, id), { recursive: true, force: true });
+  await rm(pinnedPath(root, id), { force: true });
 }
 
 export const newId = () => crypto.randomUUID().slice(0, 8);

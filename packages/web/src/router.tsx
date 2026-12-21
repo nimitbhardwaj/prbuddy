@@ -97,6 +97,8 @@ const filesSearch = z.object({
   line: z.coerce.number().optional(),
   end: z.coerce.number().optional(),
   side: z.enum(['new', 'old']).optional(),
+  /** Only the files changed since the last review. */
+  since: z.boolean().optional(),
 });
 
 const filesRoute = createRoute({
@@ -106,7 +108,16 @@ const filesRoute = createRoute({
   component: function Files() {
     const { id } = filesRoute.useParams();
     const search = filesRoute.useSearch();
-    return <FilesPage id={id} path={search.path} line={search.line} end={search.end} side={search.side} />;
+    return (
+      <FilesPage
+        id={id}
+        path={search.path}
+        line={search.line}
+        end={search.end}
+        side={search.side}
+        since={search.since}
+      />
+    );
   },
 });
 

@@ -5,7 +5,8 @@ import { findInjection, loadChange, sizeOf } from '@/core/change';
 import { numberedDiff } from '@/core/diff';
 import { PrbuddyError } from '@/core/errors';
 import { pullGithubComments } from '@/core/github';
-import { targetOptions, targetShape } from '@/core/target';
+import { ensurePrbuddyDir, pinTarget } from '@/core/store';
+import { resolveTarget, targetOptions, targetShape } from '@/core/target';
 
 export const diff = defineCommand({
   name: 'diff',
@@ -22,7 +23,9 @@ export const diff = defineCommand({
   ],
   async run(args, ctx) {
     const repo = await openRepo(ctx);
-    const change = await loadChange(repo.root, args, repo.config);
+    const change = await loadChange(repo.root, await resolveTarget(repo.root, args, repo.config));
+    await ensurePrbuddyDir(repo.root);
+    await pinTarget(repo.root, change.target);
     const numbered = new Map(change.files.filter((f) => !f.skipped).map((f) => [f.path, numberedDiff(f)]));
     const size = sizeOf(
       change,

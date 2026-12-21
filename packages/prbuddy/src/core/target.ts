@@ -1,3 +1,4 @@
+import { join } from 'node:path';
 import { z } from 'zod';
 import type { CliOption } from '@/commands/define';
 import type { Config } from '@/core/config';
@@ -66,6 +67,26 @@ export function slug(name: string): string {
     .replace(/^-+|-+$/g, '');
 }
 
+const headRefOf = (root: string, id: string): Promise<string | undefined> =>
+  Bun.file(join(root, '.prbuddy', 'reviews', id, 'meta.json'))
+    .json()
+    .then(
+      (m: { headRef?: string }) => m.headRef,
+      () => undefined,
+    );
+
+/**
+ * `branch-<slug>`. Slugs are lossy (`feat/x`, `feat-x` and `Feat/X` share one), so when a saved review of
+ * another branch already owns the id, this branch gets the id plus a short hash of its real name.
+ */
+export async function branchId(root: string, name: string): Promise<string> {
+  const id = `branch-${slug(name)}`;
+  const hashed = `${id}-${new Bun.CryptoHasher('sha256').update(name).digest('hex').slice(0, 6)}`;
+  if ((await headRefOf(root, hashed)) !== undefined) return hashed;
+  const owner = await headRefOf(root, id);
+  return owner === undefined || owner === name ? id : hashed;
+}
+
 async function currentBranch(root: string): Promise<string> {
   const name = (await tryGit(root, ['symbolic-ref', '--short', '-q', 'HEAD']))?.trim();
   if (!name) throw new PrbuddyError('bad_request', 'HEAD is detached: pass --branch <name> or --pr <n>');
@@ -78,7 +99,7 @@ export async function reviewId(root: string, args: TargetArgs): Promise<string> 
   if (given.length > 1) throw new PrbuddyError('bad_request', 'pass only one of --pr, --branch, --review');
   if (args.review) return args.review;
   if (args.pr) return `pr-${prNumber(args.pr)}`;
-  return `branch-${slug(args.branch ?? (await currentBranch(root)))}`;
+  return branchId(root, args.branch ?? (await currentBranch(root)));
 }
 
 async function defaultBase(root: string, config: Config): Promise<string> {
@@ -102,7 +123,7 @@ async function resolveBranch(root: string, name: string, args: TargetArgs, confi
   const baseSha = await revParse(root, baseRef);
   if (!baseSha) throw new PrbuddyError('not_found', `no base ref named ${baseRef}`);
   return {
-    id: `branch-${slug(name)}`,
+    id: await branchId(root, name),
     kind: 'branch',
     title: name,
     headRef: name,

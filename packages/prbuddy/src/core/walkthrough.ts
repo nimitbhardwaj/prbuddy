@@ -12,7 +12,7 @@ export interface Problem {
 
 export const formatProblems = (problems: Problem[]) => problems.map((p) => `${p.file}:${p.line}: ${p.message}`);
 
-export interface OutlineItem {
+interface OutlineItem {
   id: string;
   depth: 2 | 3 | 4;
   text: string;
@@ -21,7 +21,7 @@ export interface OutlineItem {
   stops: string[];
 }
 
-export interface Stop {
+interface Stop {
   /** `path:start-end` */
   id: string;
   path: string;
@@ -55,7 +55,7 @@ export function parseRef(text: string): { path: string; start: number; end: numb
   return { path: m[1], start, end: m[3] ? Number(m[3]) : start };
 }
 
-export function slugify(text: string): string {
+function slugify(text: string): string {
   return (
     text
       .toLowerCase()
@@ -78,7 +78,7 @@ function walk(node: Nodes, visit: (n: Nodes) => void): void {
 const lineOf = (n: Nodes) => n.position?.start.line ?? 1;
 
 /** Inline `path:line` refs: the path must exist at the head commit. */
-export function checkInlineRefs(file: string, tree: Root, index: ChangeIndex): Problem[] {
+function checkInlineRefs(file: string, tree: Root, index: ChangeIndex): Problem[] {
   const problems: Problem[] = [];
   walk(tree, (n) => {
     if (n.type !== 'inlineCode') return;
@@ -171,7 +171,7 @@ export function parseWalkthrough(markdown: string): { walkthrough: Walkthrough; 
 }
 
 /** A stop longer than this is split, so each one shows a single idea and is easy to comment on. */
-export const MAX_STOP_LINES = 60;
+const MAX_STOP_LINES = 60;
 /** Chapters that may be text only. */
 const TEXT_ONLY = new Set(['overview', 'not covered', 'questions for the author']);
 /** Blocks that count as explaining the stop after them. */
@@ -224,6 +224,53 @@ function checkReadability(walkthrough: Walkthrough, tree: Root): Problem[] {
   return problems;
 }
 
+/** Files a reviewer can skim: tests, docs, config, styles and assets. Only these may go under `## Not covered`. */
+const SKIMMABLE = [
+  /(^|\/)(__tests__|__mocks__|tests?|fixtures?|docs)\//,
+  /\.(test|spec)\.[^/]+$/,
+  /(^|\/)(testing|test-data|test-utils)\.[^/]+$/,
+  /\.(md|mdx|txt|rst|json|jsonc|ya?ml|toml|ini|lock|css|scss|sass|less|svg|png|jpe?g|gif|ico|webp)$/,
+  /\.config\.[^/]+$/,
+  /(^|\/)(tsconfig[^/]*|\.[^/]+)$/,
+];
+const skimmable = (path: string) => SKIMMABLE.some((re) => re.test(path));
+/** A change this small may go under `## Not covered` whatever the file. */
+const TINY_CHANGE = 15;
+/** At least one stop per this many changed lines of code, so a big change can't pass with a few excerpts. */
+const LINES_PER_STOP = 200;
+
+/**
+ * Real code may not be waved through: a code file with more than a tiny change needs a stop or an inline ref,
+ * and the walkthrough needs stops in proportion to the code it covers.
+ */
+function checkDepth(walkthrough: Walkthrough, index: ChangeIndex, notCoveredLine: number): Problem[] {
+  const file = 'walkthrough.md';
+  const problems: Problem[] = [];
+  const shown = new Set(walkthrough.stops.map((s) => s.path));
+  let codeLines = 0;
+  for (const [path, f] of index.files) {
+    if (f.skipped || skimmable(path)) continue;
+    const lines = f.additions + f.deletions;
+    codeLines += lines;
+    if (!shown.has(path) && walkthrough.notCovered.includes(path) && lines > TINY_CHANGE) {
+      problems.push({
+        file,
+        line: notCoveredLine,
+        message: `${path} has ${lines} changed lines of code; show its key lines in a stop or link them (\`path:line\`). Not covered is for tests, docs, config, styles and tiny changes`,
+      });
+    }
+  }
+  const needed = Math.ceil(codeLines / LINES_PER_STOP);
+  if (walkthrough.stops.length < needed) {
+    problems.push({
+      file,
+      line: 1,
+      message: `${codeLines} changed lines of code need at least ${needed} stops (one per ~${LINES_PER_STOP} lines); this has ${walkthrough.stops.length}. Show the key parts of the files you only linked or left out`,
+    });
+  }
+  return problems;
+}
+
 /** Full check against the change (spec 4.4). */
 export function validateWalkthrough(
   markdown: string,
@@ -245,6 +292,7 @@ export function validateWalkthrough(
   problems.push(...checkReadability(walkthrough, tree));
   const covered = new Set([...walkthrough.stops.map((s) => s.path), ...walkthrough.notCovered, ...refPaths(tree)]);
   const { line } = notCoveredPaths(tree);
+  problems.push(...checkDepth(walkthrough, index, line));
   for (const [path, f] of index.files) {
     if (!f.skipped && !covered.has(path)) {
       problems.push({
@@ -284,7 +332,7 @@ export function validateBrief(markdown: string, index: ChangeIndex): Problem[] {
   return problems;
 }
 
-export const suggestionSchema = z.object({
+const suggestionSchema = z.object({
   path: z.string(),
   line: z.number().int().positive(),
   endLine: z.number().int().positive().optional(),
@@ -293,6 +341,7 @@ export const suggestionSchema = z.object({
   body: z.string().min(1),
   why: z.string().min(1),
   confidence: z.enum(['high', 'medium', 'low']),
+  fix: z.string().optional(),
 });
 export type Suggestion = z.output<typeof suggestionSchema>;
 
@@ -332,7 +381,9 @@ export function validateSuggestions(
     const f = index.files.get(s.path);
     const reason = f?.skipped
       ? `${s.path} is skipped (${f.skipped})`
-      : checkCommentRange(f, s.path, s.side, s.line, s.endLine);
+      : s.fix !== undefined && s.side === 'old'
+        ? 'a fix replaces new-side lines; drop it or comment on the new side'
+        : checkCommentRange(f, s.path, s.side, s.line, s.endLine);
     if (reason) problems.push({ file, line: 1, message: `suggestion ${i + 1}: ${reason}` });
   });
   return { suggestions: parsed.data, problems };

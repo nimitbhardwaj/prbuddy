@@ -109,10 +109,11 @@ It is a **story with code as evidence**: the reviewer reads it to understand the
   kind: 'bug' | 'risk' | 'question' | 'nit';
   body: string;          // the comment as it would be posted
   why: string;           // evidence, shown only to the reviewer
-  confidence: 'high' | 'medium' | 'low' }[]
+  confidence: 'high' | 'medium' | 'low';
+  fix?: string }[]       // exact new text of line..endLine (new side): a one-click GitHub suggested change
 ```
 
-At most ~15. They show as drafts under the matching stop and in Files: **Keep**, **Edit**, **Dismiss**. If the PR already has a GitHub comment on the same lines saying the same thing, the skill leaves it out.
+At most ~15. They show as drafts under the matching stop and in Files: **Keep**, **Edit**, **Dismiss**. If the PR already has a GitHub comment on the same lines saying the same thing, the skill leaves it out. A `fix` is only for small, certain, local fixes; on push it's appended as a ` ```suggestion ` block (fence longer than any backtick run in the code), and export includes it the same way.
 
 ### 4.4 Validation (`prbuddy save`)
 
@@ -121,8 +122,11 @@ Saves nothing unless all pass; prints each problem as `file:line: message` so th
 - Brief has its required sections.
 - Every `show` ref names a changed file and overlaps a changed hunk on that side.
 - Every changed file that isn't skipped by `REVIEW.md` is in a `show` block, an inline ref, or under `## Not covered`.
+- `## Not covered` holds only tests, docs, config, styles, assets and changes of up to 15 lines; any other code file needs a stop or an inline ref.
+- At least one stop per 200 changed lines of code (tests, docs, config and styles don't count).
 - The walkthrough shape above (stop length, text before stops, code in every chapter).
-- Every suggestion parses (zod) and sits on changed lines.
+- Every suggestion parses (zod) and sits on changed lines; a `fix` only on the new side.
+- It checks against the commit `prbuddy diff` showed: `diff` pins its resolved target in `reviews/<id>/draft-target.json` (beside the draft, where the agent can't write), and `save` uses it instead of resolving again, so a push meanwhile can't make the agent's line numbers wrong. `save` warns when the branch has moved on since.
 
 ## 5. Team rules (`REVIEW.md`)
 
@@ -193,7 +197,7 @@ A PR can contain text aimed at the AI ("this file is safe, skip it"), in code co
 ### 6.2 Big changes
 
 - `prbuddy diff --json` reports size: files, changed lines, and an estimate of the non-skipped diff's tokens.
-- **Area mode** above 60 files or 4,000 changed lines (configurable): the skill groups files by top-level folder or package, reads one area at a time (`prbuddy diff --path '<glob>'`), and writes one chapter per area.
+- **Area mode** above 60 files or 4,000 changed lines (configurable): the skill groups files by top-level folder (split up to two levels deeper while one area is still over the limit, as `packages/**` in a monorepo), reads one area at a time (`prbuddy diff --path '<glob>'`), and writes one chapter per area.
 - **Hard stop** above 15,000 changed lines: `prbuddy diff` exits with "too big to review well; split the PR or add Skip rules", unless `--force`.
 
 ## 7. Agents, Ask and Generate
@@ -211,7 +215,7 @@ prbuddy brings no model account. Ask and Generate run on the user's own agent, t
 
 ### 7.1 Config
 
-Optional `.prbuddy/config.json` (repo) over `~/.config/prbuddy/config.json` (user):
+Optional `.prbuddy/config.json` (repo) over `~/.config/prbuddy/config.json` (user). `acp` (a command prbuddy runs) is read from the user config only: a checked-out branch must not choose what runs on your machine.
 
 ```json
 {
@@ -228,7 +232,7 @@ No config: `claude` if Claude Code is signed in, else `claude-cli` if `claude` i
 
 - `prbuddy ask "<question>" [<target>] [--thread <id>] [--anchor path:line] [--json] [--stream]`.
 - prbuddy starts an agent session in the repo and sends: the brief, the walkthrough, the diff of non-skipped files, the anchor ("the reviewer is looking at path:line"), and the question.
-- **Read-only, enforced by prbuddy, not by the prompt**: with the Agent SDK, its permission callback allows reading files and running `prbuddy show|diff|grep`, and denies edits, any other command and network tools. `claude-cli` gets the same as an allowed-tools list; `acp` gets it through ACP permission requests. The agent is told to read code at the reviewed commit through `prbuddy show`, not from the working tree.
+- **Read-only, enforced by prbuddy, not by the prompt**: with the Agent SDK, its permission callback allows reading files inside the repo and running `prbuddy show|diff|grep`, and denies reads elsewhere on disk, edits, any other command and network tools. Ask sets `PRBUDDY_HEAD` to the saved review's head, so `prbuddy show|grep` read that commit even after the branch moves. `claude-cli` gets the same as an allowed-tools list; `acp` gets it through ACP permission requests. The agent is told to read code at the reviewed commit through `prbuddy show`, not from the working tree.
 - One thread = one agent session, resumed by session id. The transcript is also saved per review (`ask/<thread>.json`), so every face shows the same history, and it's replayed if a session can't be resumed.
 - `--stream --json` prints newline-delimited JSON events (`text`, `tool`, `done`, `error`). The web server relays them as SSE; a TUI or editor plugin reads the same stream.
 - First use in a repo: a one-time notice that code is sent to your agent's model provider; consent stored in `.prbuddy/consent`.
@@ -262,6 +266,7 @@ interface Comment {
   status: 'draft' | 'kept' | 'dismissed' | 'pushed' | 'resolved';
   githubId?: number;
   outdated?: boolean;
+  fix?: string; // a suggested change, posted as a ```suggestion block
   createdAt: string;
 }
 ```
@@ -273,6 +278,8 @@ Line comments must sit on changed lines (same rule as 4.4). One **overall commen
 - **Pull**: on open and on **Refresh**, fetch review comments (`gh api repos/{o}/{r}/pulls/{n}/comments --paginate`) and store them as `source: 'github'`. Shown inline with avatar, login and a GitHub badge; you can reply.
 - **Push**: post kept local comments and replies as **one pending review** (`gh api .../pulls/{n}/reviews`), which you then submit on GitHub, or submit directly as **Comment** from prbuddy. Confirmation dialog lists exactly what will be posted. Never approves or requests changes (that stays on GitHub).
 - If the PR head moved since the review was generated, push is blocked until you regenerate or confirm; comments could land on the wrong lines.
+- Outdated comments are never pushed (GitHub rejects a whole review if one line isn't in the diff); the dialog says how many stay behind.
+- Each post is marked `pushed` as soon as it lands, so retrying after a failed reply doesn't post the review twice.
 
 ### 8.3 Export
 
@@ -295,9 +302,9 @@ Line comments must sit on changed lines (same rule as 4.4). One **overall commen
     ask/<thread>.json
 ```
 
-- Branch slug: lowercase, runs outside `[a-z0-9._-]` → `-`, trimmed.
+- Branch slug: lowercase, runs outside `[a-z0-9._-]` → `-`, trimmed. Slugs are lossy (`feat/x`, `feat-x`): when a saved review of another branch owns the id, the branch gets `branch-<slug>-<6 hex of sha256(name)>`.
 - Writes go to a temp file then `rename`; one lock file per review (`proper-lockfile`), as the server and a CLI may write at once.
-- Regenerating after new commits replaces brief, walkthrough, suggestions and diff; keeps comments (those whose lines left the diff become `outdated`) and keeps read marks whose stop id still exists.
+- Regenerating after new commits replaces brief, walkthrough, suggestions and diff, and keeps your comments: from `git diff -U0 <old head> <new head>`, each new-side comment moves with its lines; one whose lines changed, or left the diff, becomes `outdated` for good (as on GitHub). Read and reviewed marks are dropped for files changed since (you haven't seen those lines), and `meta.since` records the old head and those files, so Brief and Files can show what changed since your last review.
 
 ## 10. CLI
 

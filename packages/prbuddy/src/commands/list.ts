@@ -5,7 +5,7 @@ import { openRepo } from '@/commands/shared';
 import { ghJson } from '@/core/gh';
 import { git } from '@/core/git';
 import { listReviewIds, loadMeta, loadProgress, readText, reviewDir } from '@/core/store';
-import { slug } from '@/core/target';
+import { branchId } from '@/core/target';
 import { parseWalkthrough } from '@/core/walkthrough';
 
 interface GhListPr {
@@ -56,13 +56,15 @@ async function branches(root: string) {
     '--format=%(refname:short)%09%(objectname)%09%(committerdate:iso-strict)%09%(subject)',
     'refs/heads',
   ]);
-  return out
-    .split('\n')
-    .filter(Boolean)
-    .map((l) => {
-      const [name = '', sha = '', date = '', subject = ''] = l.split('\t');
-      return { name, id: `branch-${slug(name)}`, headSha: sha, updatedAt: date, untrustedSubject: subject };
-    });
+  return Promise.all(
+    out
+      .split('\n')
+      .filter(Boolean)
+      .map(async (l) => {
+        const [name = '', sha = '', date = '', subject = ''] = l.split('\t');
+        return { name, id: await branchId(root, name), headSha: sha, updatedAt: date, untrustedSubject: subject };
+      }),
+  );
 }
 
 const toPr = (p: GhListPr) => ({

@@ -107,8 +107,14 @@ export async function computeSkips(
     // ponytail: one `git show` per file, in batches; switch to `git cat-file --batch` if this gets slow.
     for (let i = 0; i < rest.length; i += 16) {
       const batch = rest.slice(i, i + 16);
+      // An existing file is generated only if it was at the base: adding `@generated` can't hide an edit.
+      // A new file has only its own header to go by.
       const flags = await Promise.all(
-        batch.map((f) => hasGeneratedHeader(root, f.status === 'deleted' ? baseSha : headSha, f.path)),
+        batch.map((f) =>
+          f.status === 'added'
+            ? hasGeneratedHeader(root, headSha, f.path)
+            : hasGeneratedHeader(root, baseSha, f.oldPath ?? f.path),
+        ),
       );
       batch.forEach((f, j) => {
         if (flags[j]) skips.set(f.path, 'generated');

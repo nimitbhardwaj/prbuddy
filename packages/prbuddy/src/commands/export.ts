@@ -1,6 +1,7 @@
 import { z } from 'zod';
 import { defineCommand } from '@/commands/define';
 import { openRepo, openReview } from '@/commands/shared';
+import { postedBody } from '@/core/github';
 import { type Comment, loadComments } from '@/core/store';
 import { targetOptions, targetShape } from '@/core/target';
 
@@ -17,7 +18,7 @@ function toMarkdown(title: string, comments: Comment[]): string {
     out.push(`## ${path}`, '');
     for (const c of list.sort((a, b) => (a.line ?? 0) - (b.line ?? 0))) {
       const range = c.endLine ? `${c.line}-${c.endLine}` : `${c.line}`;
-      out.push(`- **${c.side === 'old' ? 'old ' : ''}line ${range}**: ${c.body.replaceAll('\n', '\n  ')}`);
+      out.push(`- **${c.side === 'old' ? 'old ' : ''}line ${range}**: ${postedBody(c).replaceAll('\n', '\n  ')}`);
       for (const reply of comments.filter((x) => x.replyTo === c.id)) out.push(`  - ${reply.author}: ${reply.body}`);
     }
     out.push('');

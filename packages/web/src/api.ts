@@ -1,7 +1,8 @@
+import { createParser } from 'eventsource-parser';
 import type { Api } from '@/commands';
 import type { StreamEvent } from '@/commands/define';
 
-export type { Api, StreamEvent };
+export type { StreamEvent };
 export type Name = keyof Api;
 export type Args<N extends Name> = Api[N]['args'];
 export type Result<N extends Name> = Api[N]['result'];
@@ -62,23 +63,12 @@ export async function stream<N extends 'ask' | 'generate'>(
 ): Promise<Result<N>> {
   const res = await request(name, args, 'text/event-stream');
   if (!res.ok || !res.body) return fail(res);
+  const received: string[] = [];
+  const parser = createParser({ onEvent: (e) => received.push(e.data) });
   const reader = res.body.pipeThrough(new TextDecoderStream()).getReader();
-  let buffer = '';
-  for (;;) {
-    const { value, done } = await reader.read();
-    if (done) break;
-    buffer += value;
-    let end = buffer.indexOf('\n\n');
-    while (end !== -1) {
-      const data = buffer
-        .slice(0, end)
-        .split('\n')
-        .filter((l) => l.startsWith('data:'))
-        .map((l) => l.slice(5).trimStart())
-        .join('\n');
-      buffer = buffer.slice(end + 2);
-      end = buffer.indexOf('\n\n');
-      if (!data) continue;
+  for (let r = await reader.read(); !r.done; r = await reader.read()) {
+    parser.feed(r.value);
+    for (const data of received.splice(0)) {
       const event = JSON.parse(data) as StreamEvent | DoneEvent<N>;
       if (event.type === 'done') return event.result;
       if (event.type === 'error') throw new ApiError(event.error.code, event.error.message);

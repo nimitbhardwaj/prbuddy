@@ -232,6 +232,12 @@ function PushDialog({
           <p className="text-sm text-muted">
             This posts exactly what's below. It never approves or requests changes; do that on GitHub.
           </p>
+          {r.outdated.length > 0 && (
+            <p className="mt-2 text-xs text-warn">
+              {r.outdated.length} kept comment(s) are outdated and stay here: their lines changed since you wrote them.
+              Delete them, or comment again on the new lines.
+            </p>
+          )}
           <div className="mt-3 max-h-[45vh] space-y-2 overflow-auto">
             {r.review.body && (
               <div className="rounded-lg border border-line bg-raised p-2 text-xs">
