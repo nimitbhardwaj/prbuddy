@@ -1,6 +1,7 @@
 import { describe, expect, test } from 'bun:test';
 import { join } from 'node:path';
 import { allowCommand, decide } from '@/agent/adapter';
+import { claudeExecutable } from '@/agent/claude';
 import { allowedTools } from '@/agent/claude-cli';
 import { runCommand } from '@/commands/define';
 import { diff } from '@/commands/diff';
@@ -199,6 +200,17 @@ describe('walkthrough outline', () => {
     const { walkthrough } = parseWalkthrough('# T\n\n## Auth\n\n### Auth\n\n```show a.ts:1-2\ncap\n```\n\n## Auth\n');
     expect(walkthrough.outline.map((h) => h.id)).toEqual(['auth', 'auth-2', 'auth-3']);
     expect(walkthrough.stops[0]).toMatchObject({ id: 'a.ts:1-2', caption: 'cap', heading: 'auth-2' });
+  });
+});
+
+describe('claude executable', () => {
+  test('PRBUDDY_CLAUDE wins, then claude on PATH, else the SDK picks its own', async () => {
+    const dir = tempDir();
+    await writeFiles(dir, { claude: '#!/bin/sh\n' });
+    await Bun.$`chmod +x ${join(dir, 'claude')}`;
+    expect(claudeExecutable({ PRBUDDY_CLAUDE: '/x/claude', PATH: dir })).toBe('/x/claude');
+    expect(claudeExecutable({ PATH: dir })).toBe(join(dir, 'claude'));
+    expect(claudeExecutable({ PATH: tempDir() })).toBeUndefined();
   });
 });
 

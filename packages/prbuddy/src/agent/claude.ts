@@ -3,6 +3,15 @@ import { type Agent, decide } from '@/agent/adapter';
 import { type ClaudeState, onClaudeMessage } from '@/agent/claude-events';
 import { PrbuddyError } from '@/core/errors';
 
+/**
+ * The Claude Code executable for the SDK. The compiled prbuddy binary can't carry the SDK's bundled native
+ * one, so use $PRBUDDY_CLAUDE or the user's installed `claude`; when neither exists (e.g. running from
+ * source), the SDK finds its own copy in node_modules.
+ */
+export function claudeExecutable(env: Record<string, string | undefined> = process.env): string | undefined {
+  return env.PRBUDDY_CLAUDE || Bun.which('claude', { PATH: env.PATH ?? '' }) || undefined;
+}
+
 /** Claude Code through the Agent SDK, on the user's own Claude login or provider settings. */
 export const claudeAgent: Agent = {
   name: 'claude',
@@ -14,6 +23,7 @@ export const claudeAgent: Agent = {
       options: {
         cwd: run.root,
         env: run.env,
+        pathToClaudeCodeExecutable: claudeExecutable(),
         ...(run.sessionId ? { resume: run.sessionId } : {}),
         // No project/user settings: their allow rules could widen what the agent may do here.
         settingSources: [],
