@@ -4,7 +4,7 @@ import { openRepo, openReview, type StoredReview } from '@/commands/shared';
 import { currentHead } from '@/commands/status';
 import { PrbuddyError } from '@/core/errors';
 import { apiArgs, gh, repoFromPrUrl } from '@/core/gh';
-import { buildReview, mergeGithubComments, pullGithubComments } from '@/core/github';
+import { buildReview, githubLogin, mergeGithubComments, pullGithubComments } from '@/core/github';
 import { type Comment, loadComments, saveComments, withLock } from '@/core/store';
 import { targetOptions, targetShape } from '@/core/target';
 
@@ -21,9 +21,10 @@ export const ghPull = defineCommand({
   async run(args, ctx) {
     const { root } = await openRepo(ctx);
     const r = await openReview(root, args);
-    const pulled = await pullGithubComments(root, prOf(r).url);
+    const { url } = prOf(r);
+    const [pulled, me] = await Promise.all([pullGithubComments(root, url), githubLogin(root, url)]);
     return withLock(r.dir, async () => {
-      const { comments, added } = mergeGithubComments(await loadComments(root, r.id), pulled);
+      const { comments, added } = mergeGithubComments(await loadComments(root, r.id), pulled, me);
       await saveComments(root, r.id, comments);
       return { added, total: pulled.length };
     });

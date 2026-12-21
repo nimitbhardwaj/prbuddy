@@ -184,10 +184,10 @@ function inline(node: Nodes, t: Theme, style: Omit<Seg, 'text'> = {}): Seg[] {
     case 'delete':
       return inside({ strike: true, fg: t.faint });
     case 'link': {
-      // The address too: a terminal has no hover to check where a link goes.
+      // The address too, unless the label is exactly it: a terminal has no hover to check where a link goes.
       const label = inside({ underline: true, fg: t.accentFg });
       const shown = label.map((s) => s.text).join('');
-      return node.url.replace(/^mailto:/, '').includes(shown)
+      return shown === node.url || `mailto:${shown}` === node.url
         ? label
         : [...label, { text: ` (${node.url})`, fg: t.faint }];
     }
@@ -290,6 +290,23 @@ function headingLine(text: string, depth: number, width: number, t: Theme): Seg[
   return lines;
 }
 
+/** Turns `[docs][1]` into the link it stands for, so it's drawn with its address like any other. */
+function resolveRefs(tree: Root): void {
+  const urls = new Map<string, string>();
+  const walk = (node: Nodes, visit: (n: Nodes) => void) => {
+    visit(node);
+    if ('children' in node) for (const c of node.children) walk(c, visit);
+  };
+  // The first definition of a name wins, as in Markdown.
+  walk(tree, (n) => {
+    if (n.type === 'definition' && !urls.has(n.identifier)) urls.set(n.identifier, n.url);
+  });
+  walk(tree, (n) => {
+    if (n.type !== 'linkReference' && n.type !== 'imageReference') return;
+    Object.assign(n, { type: n.type === 'linkReference' ? 'link' : 'image', url: urls.get(n.identifier) ?? '' });
+  });
+}
+
 type Block = (node: Nodes, indent: string) => void;
 
 /** Markdown (GitHub's) → rows, wrapped to the width. No syntax is left showing: `##`, `**` and `|` become looks. */
@@ -366,6 +383,7 @@ export function markdownRows(
     else if ('value' in node) lines([{ text: String(node.value), fg: t.muted }]);
   };
   const tree: Root = fromMarkdown(markdown, { extensions: [gfm()], mdastExtensions: [gfmFromMarkdown()] });
+  resolveRefs(tree);
   for (const node of tree.children) block(node, '');
   while (rows.at(-1)?.gap) rows.pop();
   return rows;

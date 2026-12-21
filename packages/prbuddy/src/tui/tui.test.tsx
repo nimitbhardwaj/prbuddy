@@ -108,6 +108,22 @@ describe('rows', () => {
     expect(segs.find((s) => s.text === 'const')?.fg).toBe(dark.code.keyword);
   });
 
+  test('a link shows its address unless the label is the address', () => {
+    const text = (md: string) =>
+      markdownRows(md, { width: 90, theme: dark })
+        .map((r) =>
+          r.segs
+            .map((s) => s.text)
+            .join('')
+            .trim(),
+        )
+        .join(' ');
+    expect(text('[github.com](https://evil.example/github.com)')).toBe('github.com (https://evil.example/github.com)');
+    expect(text('[docs][1]\n\n[1]: https://evil.example')).toBe('docs (https://evil.example)');
+    expect(text('[http://a.example](https://a.example)')).toBe('http://a.example (https://a.example)');
+    expect(text('<https://a.example/x> and me@a.example')).toBe('https://a.example/x and me@a.example');
+  });
+
   test('a comment is Markdown too, with its line breaks kept', () => {
     const text = commentMarkdown('use `x`\nnot **y**', 40, dark).map((r) => r.segs.map((s) => s.text).join(''));
     expect(text).toEqual(['use x', 'not y']);
@@ -291,6 +307,31 @@ describe('the TUI', () => {
     await ui.frame('It returns 1: see src/b.ts:2.');
     await ui.keys('o');
     await cursorAt(ui, 'src/b.ts:2');
+  });
+
+  test('the push preview shows everything that will be posted', async () => {
+    const real = localApi(ctx());
+    const long = `First line\n\nsecond paragraph ${'word '.repeat(30)}END\n\n\`\`\`suggestion\n  fixed();\n\`\`\``;
+    const ui = await start({
+      call: (async (name: string, args: never) => {
+        if (name === 'gh push')
+          return {
+            posted: false,
+            review: { body: 'Overall\nmore overall', comments: [{ path: 'src/b.ts', line: 2, body: long }] },
+            replies: [{ replyTo: 'gh-1', body: 'reply one\nreply two' }],
+            outdated: [],
+          };
+        const r = await real.call(name as 'review', args);
+        return name === 'review' ? { ...r, meta: { ...r.meta, pr: { number: 7, url: '' } } } : r;
+      }) as never,
+    });
+    await ui.frame('Ready');
+    await ui.keys('enter', 'space', 'c');
+    await ui.frame('Why 1?');
+    await ui.keys('P');
+    await ui.frame('Push 2 comment(s)');
+    for (const part of ['more overall', 'END', '  fixed();', '```suggestion', 'reply two'])
+      expect(ui.captureCharFrame()).toContain(part);
   });
 
   test('Ask: letters are text while typing, and a failed question comes back', async () => {

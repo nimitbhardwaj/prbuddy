@@ -633,6 +633,7 @@ describe('github', () => {
         { ...g, githubId: 7, author: 'nimit', untrustedBody: 'Use 2\r\n\r\n```suggestion\r\n2\r\n```' },
         { ...g, githubId: 8, author: 'bob', untrustedBody: 'done', replyTo: 7 },
       ],
+      'nimit',
     );
     expect(added).toBe(1);
     expect(comments.map((c) => [c.id, c.replyTo])).toEqual([
@@ -642,6 +643,29 @@ describe('github', () => {
     ]);
     expect(comments[0]).toMatchObject({ source: 'github', githubId: 7, line: 9 });
     expect(comments[0]?.fix).toBeUndefined(); // it's in the body now
+  });
+
+  test("someone else's identical comment does not take over yours", () => {
+    const g = { path: 'a.ts', side: 'new' as const, outdated: false, createdAt: '', untrustedBody: 'nit' };
+    const theirs = { ...g, githubId: 1, line: 50, author: 'bob' };
+    const yours = { ...g, githubId: 2, line: 5, author: 'Nimit' };
+    const nit = (id: string, line: number) =>
+      ({ ...base, id, path: 'a.ts', line, side: 'new', body: 'nit', status: 'pushed' }) as const;
+    // Knowing who you are, and when gh can't say.
+    for (const me of ['nimit', null]) {
+      const { comments, added } = mergeGithubComments([nit('mine', 5)], [theirs, yours], me);
+      expect(added).toBe(1);
+      expect(comments.map((c) => [c.id, c.author, c.line])).toEqual([
+        ['gh-2', 'Nimit', 5],
+        ['gh-1', 'bob', 50],
+      ]);
+    }
+    // Two of your own with the same text pair up by line.
+    const two = mergeGithubComments([nit('a', 50), nit('b', 5)], [yours, { ...theirs, author: 'nimit' }], 'nimit');
+    expect(two.comments.map((c) => [c.id, c.line])).toEqual([
+      ['gh-1', 50],
+      ['gh-2', 5],
+    ]);
   });
 
   test('a pushed comment cannot be edited here: GitHub has it', async () => {
@@ -665,8 +689,8 @@ describe('github', () => {
       outdated: false,
       createdAt: '',
     };
-    const first = mergeGithubComments([], [g]);
-    const again = mergeGithubComments(first.comments, [{ ...g, untrustedBody: 'edited' }]);
+    const first = mergeGithubComments([], [g], null);
+    const again = mergeGithubComments(first.comments, [{ ...g, untrustedBody: 'edited' }], null);
     expect(again.added).toBe(0);
     expect(again.comments).toHaveLength(1);
     expect(again.comments[0]).toMatchObject({ id: 'gh-7', body: 'edited', source: 'github' });

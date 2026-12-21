@@ -24,7 +24,7 @@ import {
   widthOf,
   wrap,
 } from '@/tui/rows';
-import { type Args, Pager, type Result, RowView, Tabs, useCursor, useKeys, useTui } from '@/tui/ui';
+import { type Args, dialogWidth, Pager, type Result, RowView, Tabs, useCursor, useKeys, useTui } from '@/tui/ui';
 
 export type Review = Result<'review'>;
 type Comment = Review['comments'][number];
@@ -638,7 +638,7 @@ function CommentsPanel({
   reload: () => void;
   jump: (c: Comment) => void;
 }) {
-  const { api, theme: t, open, say } = useTui();
+  const { api, theme: t, open, say, width: screen } = useTui();
   const renderer = useRenderer();
   const [filter, setFilter] = useState<Filter>('all');
   const id = review.meta.id;
@@ -672,6 +672,14 @@ function CommentsPanel({
       else say(e.message, true);
     }
   };
+  /** Text about to be posted, as it is: Markdown source, every line of it. */
+  const posted = (title: string, body: string): Row[] => [
+    { segs: [{ text: title, bold: true, fg: t.accentFg }] },
+    ...body
+      .split('\n')
+      .flatMap((l) => wrap([{ text: `  ${l}` }], dialogWidth(screen) - 1, '  ').map((segs) => ({ segs }))),
+    blank(),
+  ];
   const preview = async () => {
     try {
       if (!review.meta.pr) {
@@ -697,11 +705,9 @@ function CommentsPanel({
             ]
           : []),
         blank(),
-        ...(r.review.body ? [{ segs: [{ text: 'Review body: ', bold: true }, { text: r.review.body }] }] : []),
-        ...r.review.comments.map((x) => ({
-          segs: [{ text: `${x.path}:${x.line} `, fg: t.accentFg }, { text: x.body.split('\n')[0] ?? '' }],
-        })),
-        ...r.replies.map((x) => ({ segs: [{ text: 'Reply: ', fg: t.accentFg }, { text: x.body }] })),
+        ...(r.review.body ? posted('Review body', r.review.body) : []),
+        ...r.review.comments.flatMap((x) => posted(`${x.path}:${x.line}`, x.body)),
+        ...r.replies.flatMap((x) => posted('Reply', x.body)),
       ];
       open({
         kind: 'confirm',

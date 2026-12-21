@@ -53,15 +53,40 @@ export async function pullGithubComments(root: string, prUrl: string): Promise<G
   });
 }
 
+/** Your login on the PR's host, or null when gh can't say (a CI token has no user). */
+export async function githubLogin(root: string, prUrl: string): Promise<string | null> {
+  const { host } = repoFromPrUrl(prUrl);
+  const user = await ghJson<{ login?: string }>(root, ['api', '--hostname', host, 'user']).catch(() => null);
+  return user?.login ?? null;
+}
+
 const sameText = (a: string, b: string) => a.replaceAll('\r\n', '\n').trim() === b.replaceAll('\r\n', '\n').trim();
 
 /**
+ * The comment you pushed that `g` is, if any.
+ * ponytail: matched by author, file and text, as a pending review has no comment ids yet; the same line wins between
+ * equal texts (GitHub moves lines as commits land, so it can't be required).
+ */
+function pushedAs(g: GithubComment, comments: Comment[], me: string | null): Comment | undefined {
+  const replyTo = g.replyTo ? `gh-${g.replyTo}` : undefined;
+  const same = comments.filter(
+    (c) =>
+      c.status === 'pushed' && c.path === g.path && c.replyTo === replyTo && sameText(postedBody(c), g.untrustedBody),
+  );
+  const sameLine = same.find((c) => (c.endLine ?? c.line) === (g.endLine ?? g.line));
+  if (me === null) return sameLine;
+  return g.author.toLowerCase() === me.toLowerCase() ? (sameLine ?? same[0]) : undefined;
+}
+
+/**
  * Merges pulled GitHub comments into ours: updates known ones by githubId, adds new ones. One you pushed from here
- * becomes the GitHub comment, so it isn't listed twice and replies to it stay in its thread.
+ * becomes the GitHub comment, so it isn't listed twice and replies to it stay in its thread. `me` is your GitHub
+ * login; without it, only a comment on the same line counts as yours.
  */
 export function mergeGithubComments(
   comments: Comment[],
   pulled: GithubComment[],
+  me: string | null,
 ): { comments: Comment[]; added: number } {
   const byGithubId = new Map(comments.filter((c) => c.githubId).map((c) => [c.githubId, c]));
   let added = 0;
@@ -83,14 +108,7 @@ export function mergeGithubComments(
     }
     const id = `gh-${g.githubId}`;
     const fresh = { id, ...fields, source: 'github', status: 'resolved', githubId: g.githubId } as const;
-    // ponytail: matched by file and text, as a pending review has no comment ids yet. Two equal texts pair up in order.
-    const mine = comments.find(
-      (c) =>
-        c.status === 'pushed' &&
-        c.path === g.path &&
-        c.replyTo === fresh.replyTo &&
-        sameText(postedBody(c), g.untrustedBody),
-    );
+    const mine = pushedAs(g, comments, me);
     if (mine) {
       for (const c of comments) if (c.replyTo === mine.id) c.replyTo = id;
       delete mine.fix; // GitHub's body has it

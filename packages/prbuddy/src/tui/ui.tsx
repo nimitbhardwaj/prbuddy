@@ -252,11 +252,17 @@ export function Pager({
 }
 
 /** The dialog on top: a comment composer, a one-line prompt, a yes/no question, or text to read. */
+/** Columns for text in a dialog. */
+export const dialogWidth = (screen: number) => Math.min(screen - 4, 100) - 4;
+
 export function ModalView({ modal }: { modal: Exclude<Modal, { kind: 'typing' }> }) {
   const { theme: t, width, height, open } = useTui();
   const area = useRef<TextareaRenderable>(null);
   const [value, setValue] = useState(modal.kind === 'input' ? (modal.initial ?? '') : '');
-  const view = useCursor(modal.kind === 'view' || modal.kind === 'confirm' ? modal.rows.length : 0, height - 8);
+  const lines = modal.kind === 'view' || modal.kind === 'confirm' ? modal.rows.length : 0;
+  const shown = Math.min(lines, height - 8);
+  // No cursor here: the keys move the page itself.
+  const view = useCursor(Math.max(1, lines - shown + 1), 1, shown);
   const typing = modal.kind === 'compose' || modal.kind === 'input';
   const close = () => open(null);
   const cancel = () => {
@@ -277,7 +283,8 @@ export function ModalView({ modal }: { modal: Exclude<Modal, { kind: 'typing' }>
     }
     if (!typing) view.motions[k]?.(1, false);
   });
-  const w = Math.min(width - 4, 100);
+  const inner = dialogWidth(width);
+  const w = inner + 4;
   const hints: Record<typeof modal.kind, [string, string][]> = {
     compose: [
       ['ctrl s', 'save'],
@@ -289,6 +296,7 @@ export function ModalView({ modal }: { modal: Exclude<Modal, { kind: 'typing' }>
     ],
     confirm: [
       ['y', modal.kind === 'confirm' ? modal.yes : ''],
+      ...(lines > shown ? [['j k', 'scroll'] as [string, string]] : []),
       ['esc', 'cancel'],
     ],
     view: [
@@ -336,14 +344,16 @@ export function ModalView({ modal }: { modal: Exclude<Modal, { kind: 'typing' }>
         {(modal.kind === 'view' || modal.kind === 'confirm') && (
           <Pager
             rows={modal.rows}
-            top={view.top}
+            top={view.cursor}
             cursor={-1}
-            height={Math.min(modal.rows.length, height - 8)}
-            width={w - 4}
+            height={shown}
+            width={inner}
+            scrollbar
+            onWheel={(by) => view.to(view.cursor + by)}
           />
         )}
         <box height={1} />
-        <RowView row={{ segs: keyHints(hints[modal.kind], t) }} width={w - 4} />
+        <RowView row={{ segs: keyHints(hints[modal.kind], t) }} width={inner} />
       </box>
     </box>
   );
