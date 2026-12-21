@@ -5,13 +5,17 @@ import { PrbuddyError } from '@/core/errors';
 type PermissionRequest = acp.RequestPermissionRequest;
 
 /** ACP tool calls carry a kind instead of a tool name; map them onto the same policy. */
-function decideAcp(run: AgentRun, req: PermissionRequest): Decision {
+export function decideAcp(run: Pick<AgentRun, 'mode' | 'root'>, req: PermissionRequest): Decision {
   const call = req.toolCall;
   const input = (call.rawInput ?? {}) as Record<string, unknown>;
   switch (call.kind) {
     case 'read':
-    case 'search':
-      return (call.locations ?? []).map((l) => allowRead(run.root, l.path)).find((d) => !d.allow) ?? { allow: true };
+    case 'search': {
+      // Locations are optional in ACP: a read that doesn't say where can't be checked, so it's refused.
+      const paths = (call.locations ?? []).map((l) => l.path);
+      if (paths.length === 0) return { allow: false, reason: 'read without a file location' };
+      return paths.map((p) => allowRead(run.root, p)).find((d) => !d.allow) ?? { allow: true };
+    }
     case 'think':
       return { allow: true };
     case 'execute': {
@@ -28,9 +32,10 @@ function decideAcp(run: AgentRun, req: PermissionRequest): Decision {
   }
 }
 
-function answer(req: PermissionRequest, d: Decision): acp.RequestPermissionResponse {
-  const kinds = d.allow ? ['allow_once', 'allow_always'] : ['reject_once', 'reject_always'];
-  const option = req.options.find((o) => kinds.includes(o.kind));
+export function answer(req: PermissionRequest, d: Decision): acp.RequestPermissionResponse {
+  // Never "allow always": a standing grant would let the agent's later calls skip prbuddy's check.
+  const kinds = d.allow ? ['allow_once'] : ['reject_once', 'reject_always'];
+  const option = kinds.map((k) => req.options.find((o) => o.kind === k)).find((o) => o !== undefined);
   return option
     ? { outcome: { outcome: 'selected', optionId: option.optionId } }
     : { outcome: { outcome: 'cancelled' } };

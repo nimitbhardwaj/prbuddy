@@ -1,6 +1,7 @@
 import { describe, expect, test } from 'bun:test';
 import { chmodSync } from 'node:fs';
 import { join } from 'node:path';
+import { answer, decideAcp } from '@/agent/acp';
 import { allowCommand, decide } from '@/agent/adapter';
 import { claudeExecutable } from '@/agent/claude';
 import { allowedTools } from '@/agent/claude-cli';
@@ -417,6 +418,30 @@ describe('agent permission policy', () => {
   test('claude-cli gets the same policy as allow rules', () => {
     expect(allowedTools('ask')).not.toContain('Bash(prbuddy save:*)');
     expect(allowedTools('generate')).toContain('Write(./.prbuddy/reviews/*/draft/**)');
+    // Reads stay in the repo here too: no bare Read, Glob or Grep.
+    for (const mode of ['ask', 'generate'] as const) {
+      expect(allowedTools(mode)).toContain('Read(./**)');
+      expect(allowedTools(mode).filter((t) => ['Read', 'Glob', 'Grep'].includes(t))).toEqual([]);
+    }
+  });
+  test('ACP: allow only once, never always; reads must say where', () => {
+    const run = { mode: 'ask' as const, root: '/repo' };
+    const req = (kind: string, locations?: { path: string }[]) =>
+      ({
+        sessionId: 's',
+        toolCall: { toolCallId: 't', kind, ...(locations ? { locations } : {}) },
+        options: [
+          { optionId: 'always', kind: 'allow_always', name: 'Always' },
+          { optionId: 'once', kind: 'allow_once', name: 'Once' },
+          { optionId: 'no', kind: 'reject_once', name: 'No' },
+        ],
+      }) as unknown as Parameters<typeof decideAcp>[1];
+    expect(answer(req('read'), { allow: true })).toEqual({ outcome: { outcome: 'selected', optionId: 'once' } });
+    const onlyAlways = { ...req('read'), options: [{ optionId: 'always', kind: 'allow_always', name: 'A' }] };
+    expect(answer(onlyAlways as never, { allow: true }).outcome.outcome).toBe('cancelled');
+    expect(decideAcp(run, req('read', [{ path: '/repo/src/a.ts' }])).allow).toBe(true);
+    expect(decideAcp(run, req('read', [{ path: '/etc/passwd' }])).allow).toBe(false);
+    expect(decideAcp(run, req('search')).allow).toBe(false);
   });
 });
 

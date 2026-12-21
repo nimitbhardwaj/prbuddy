@@ -4,7 +4,8 @@ import { PrbuddyError } from '@/core/errors';
 
 /** The same policy as `decide`, as Claude Code allow rules; `dontAsk` denies everything else. */
 export function allowedTools(mode: Mode): string[] {
-  const read = ['Read', 'Glob', 'Grep', 'Bash(prbuddy show:*)', 'Bash(prbuddy diff:*)', 'Bash(prbuddy grep:*)'];
+  // Scoped to the repo like `allowRead`: a bare `Read` would allow any file on disk. Read rules cover Glob and Grep.
+  const read = ['Read(./**)', 'Bash(prbuddy show:*)', 'Bash(prbuddy diff:*)', 'Bash(prbuddy grep:*)'];
   if (mode === 'ask') return read;
   return [
     ...read,
