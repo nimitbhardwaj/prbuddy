@@ -12,7 +12,7 @@ import { git } from '@/core/git';
 import { buildReview, mergeGithubComments } from '@/core/github';
 import { parseRules } from '@/core/rules';
 import { slug } from '@/core/target';
-import { parseWalkthrough } from '@/core/walkthrough';
+import { checkCommentRange, parseWalkthrough } from '@/core/walkthrough';
 import { commit, goodDraft, makeFixture, tempDir, writeFiles } from '@/testing';
 
 const B = { branch: 'feat/x', base: 'main' };
@@ -105,6 +105,15 @@ describe('big changes', () => {
   });
 });
 
+describe('comment ranges', () => {
+  const [f] = parseDiff('diff --git a/x b/x\n--- a/x\n+++ b/x\n@@ -1,1 +1,3 @@\n a\n+b\n+c\n');
+  test('a range inside the diff passes', () => expect(checkCommentRange(f, 'x', 'new', 1, 3)).toBeNull());
+  test('a backwards range is rejected, even when its lines are in the diff', () => {
+    expect(checkCommentRange(f, 'x', 'new', 3, 1)).toContain('before line');
+    expect(checkCommentRange(f, 'x', 'new', 500, 1)).toContain('before line');
+  });
+});
+
 describe('save validation', () => {
   async function saveWith(files: Record<string, string>) {
     const repo = await makeFixture();
@@ -128,27 +137,31 @@ describe('save validation', () => {
     expect(err).toContain('src/a.test.ts is skipped');
     expect(err).toContain("`nope.ts` doesn't exist");
     expect(err).toContain('headings deeper than ####');
-    expect(err).toContain('src/b.ts is changed but neither shown nor listed');
+    expect(err).toContain('src/b.ts is changed but not shown, linked');
     expect(err).toContain('suggestion 1: src/a.ts:1 (new) is not in the diff');
   });
 
-  test('walkthrough stays code-first: short stops, code in every section, changed code shown', async () => {
+  test('walkthrough is a story with code as evidence: text before each stop, code in each chapter', async () => {
     const err = await saveWith({
       '.prbuddy/reviews/branch-feat-x/draft/walkthrough.md':
-        '# T\n\n## Big\n\n```show src/a.ts:1-70\n```\n\n## Only text\n\nSee `src/b.ts:2` and `src/a.ts:2`.\n\n## Not covered\n\n- `src/b.ts`: later\n\n## Questions for the author\n\n- why?\n',
+        '# T\n\n## Overview\n\nHow it fits.\n\n## Big\n\n```show src/a.ts:1-70\n```\n\nWhy.\n\n```show src/b.ts:1-1\n```\n\n```show src/b.ts:2-2\n```\n\n## Only text\n\n### Still text\n\nNo code.\n\n## Not covered\n\n- none\n\n## Questions for the author\n\n- why?\n',
     }).catch((e: Error) => e.message);
-    expect(err).toContain('src/a.ts:1-70 is 70 lines; split it');
-    expect(err).toContain('"Only text" has no code');
-    expect(err).toContain('`src/b.ts:2` is changed code; show it');
-    expect(err).not.toContain('src/a.ts:2` is changed'); // unchanged line: a plain reference is fine
-    expect(err).not.toContain('"Not covered" has no code');
-    expect(err).not.toContain('"Questions for the author" has no code');
+    expect(err).toContain('src/a.ts:1-70 is 70 lines');
+    expect(err).toContain('explain src/a.ts:1-70 before showing it'); // right after a heading
+    expect(err).not.toContain('explain src/b.ts:1-1'); // "Why." introduces it
+    expect(err).toContain('explain src/b.ts:2-2 before showing it'); // right after another stop
+    expect(err).toContain('"Only text" shows no code');
+    for (const free of ['Overview', 'Not covered', 'Questions for the author']) {
+      expect(err).not.toContain(`"${free}" shows no code`);
+    }
   });
 
-  test('a ref to code already shown in a stop is fine', async () => {
+  test('sections may be text only; refs to changed code are fine and count as coverage', async () => {
     const md =
-      '# T\n\n## B\n\n```show src/b.ts:1-3\n```\n\nLine `src/b.ts:2` returns.\n\n### Tweak\n\n```show src/a.ts:10-10\n```\n\n## Not covered\n\n- none\n';
-    expect((await saveWith({ '.prbuddy/reviews/branch-feat-x/draft/walkthrough.md': md })).stops).toBe(2);
+      '# T\n\n## B\n\nAdds `b`.\n\n```show src/b.ts:1-3\n```\n\n### Why line 10\n\nSee `src/a.ts:10`, which changes too.\n\n## Not covered\n\n- Nothing else: `src/b.ts`, `src/a.ts`\n';
+    expect((await saveWith({ '.prbuddy/reviews/branch-feat-x/draft/walkthrough.md': md })).stops).toBe(1);
+    const linkedOnly = '# T\n\n## B\n\nAdds `b`; `src/a.ts:10` changes too.\n\n```show src/b.ts:1-3\n```\n';
+    expect((await saveWith({ '.prbuddy/reviews/branch-feat-x/draft/walkthrough.md': linkedOnly })).stops).toBe(1);
   });
 
   test('brief needs its sections and a risk level', async () => {
@@ -174,7 +187,7 @@ describe('save validation', () => {
     await writeFiles(repo, {
       ...goodDraft,
       '.prbuddy/reviews/branch-feat-x/draft/walkthrough.md':
-        '# Add b\n\n## The new function\n\n```show src/b.ts:1-3\n```\n\n## Not covered\n\n- none\n',
+        '# Add b\n\n## The new function\n\nAdds `b`.\n\n```show src/b.ts:1-3\n```\n\n## Not covered\n\n- none\n',
     });
     await runCommand(save, B, ctx);
     const after = await runCommand(review, { review: 'branch-feat-x' }, ctx);

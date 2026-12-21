@@ -97,7 +97,7 @@ function uniqueId(text: string, used: Map<string, number>): string {
   return n === 1 ? base : `${base}-${n}`;
 }
 
-/** Paths named in the `## Not covered` chapter (first backticked path of each bullet). */
+/** Paths named in the `## Not covered` chapter: every backticked path in its bullets, so files can be grouped by reason. */
 function notCoveredPaths(tree: Root): { paths: string[]; line: number } {
   let inside = false;
   let line = 1;
@@ -108,15 +108,21 @@ function notCoveredPaths(tree: Root): { paths: string[]; line: number } {
       if (inside) line = lineOf(node);
     }
     if (!inside || node.type !== 'list') continue;
-    for (const item of node.children) {
-      let found: string | undefined;
-      walk(item, (n) => {
-        if (!found && n.type === 'inlineCode') found = (n as InlineCode).value.replace(/:\d+(-\d+)?$/, '');
-      });
-      if (found) paths.push(found);
-    }
+    walk(node, (n) => {
+      if (n.type === 'inlineCode') paths.push((n as InlineCode).value.replace(/:\d+(-\d+)?$/, ''));
+    });
   }
   return { paths, line };
+}
+
+/** Paths of inline `path:line` refs anywhere in the text. */
+function refPaths(tree: Root): string[] {
+  const paths: string[] = [];
+  walk(tree, (n) => {
+    const ref = n.type === 'inlineCode' ? parseRef((n as InlineCode).value) : null;
+    if (ref) paths.push(ref.path);
+  });
+  return paths;
 }
 
 function parseStop(node: Code, heading: string | undefined): Stop | { error: string } {
@@ -166,13 +172,16 @@ export function parseWalkthrough(markdown: string): { walkthrough: Walkthrough; 
 
 /** A stop longer than this is split, so each one shows a single idea and is easy to comment on. */
 export const MAX_STOP_LINES = 60;
-const NO_CODE_SECTIONS = new Set(['not covered', 'questions for the author']);
+/** Chapters that may be text only. */
+const TEXT_ONLY = new Set(['overview', 'not covered', 'questions for the author']);
+/** Blocks that count as explaining the stop after them. */
+const PROSE = new Set(['paragraph', 'list', 'blockquote', 'table']);
 
 /**
- * Keeps the walkthrough code-first: short stops, code in every section, and changed code shown as a stop
- * (where the reviewer can comment) rather than only named in the text.
+ * Keeps the walkthrough a story with code as evidence: every stop is introduced by text, stops stay short,
+ * and every chapter shows some code.
  */
-function checkReadability(walkthrough: Walkthrough, tree: Root, index: ChangeIndex): Problem[] {
+function checkReadability(walkthrough: Walkthrough, tree: Root): Problem[] {
   const file = 'walkthrough.md';
   const problems: Problem[] = [];
   for (const stop of walkthrough.stops) {
@@ -181,33 +190,34 @@ function checkReadability(walkthrough: Walkthrough, tree: Root, index: ChangeInd
       problems.push({
         file,
         line: stop.line,
-        message: `${stop.id} is ${lines} lines; split it into stops of at most ${MAX_STOP_LINES} lines, one idea each`,
+        message: `${stop.id} is ${lines} lines; show the lines that matter (at most ${MAX_STOP_LINES}), one idea per stop`,
       });
     }
   }
+  // A stop right after a heading or another stop has nothing explaining it.
+  let explained = false;
+  for (const node of tree.children) {
+    if (node.type === 'heading') explained = false;
+    else if (node.type === 'code' && node.lang === 'show') {
+      if (!explained) {
+        problems.push({
+          file,
+          line: lineOf(node),
+          message: `explain ${node.meta ?? 'this stop'} before showing it: what it does, why, and what to check`,
+        });
+      }
+      explained = false;
+    } else if (PROSE.has(node.type)) explained = true;
+  }
   walkthrough.outline.forEach((item, i) => {
-    const next = walkthrough.outline[i + 1];
-    const leaf = !next || next.depth <= item.depth;
-    if (leaf && item.stops.length === 0 && !NO_CODE_SECTIONS.has(item.text.toLowerCase())) {
+    if (item.depth !== 2 || TEXT_ONLY.has(item.text.toLowerCase())) return;
+    const next = walkthrough.outline.findIndex((x, j) => j > i && x.depth === 2);
+    const chapter = walkthrough.outline.slice(i, next === -1 ? undefined : next);
+    if (chapter.every((x) => x.stops.length === 0)) {
       problems.push({
         file,
         line: item.line,
-        message: `"${item.text}" has no code; add a show block for the code it explains, or merge it into a neighbouring section`,
-      });
-    }
-  });
-  walk(tree, (n) => {
-    if (n.type !== 'inlineCode') return;
-    const ref = parseRef((n as InlineCode).value);
-    const f = ref && index.files.get(ref.path);
-    if (!ref || !f || f.skipped || !Number.isFinite(ref.start)) return;
-    const side: Side = f.status === 'deleted' ? 'old' : 'new';
-    const shown = walkthrough.stops.some((s) => s.path === ref.path && s.start <= ref.start && s.end >= ref.end);
-    if (!shown && overlapsHunk(f, side, ref.start, ref.end)) {
-      problems.push({
-        file,
-        line: lineOf(n),
-        message: `\`${ref.path}:${ref.start}\` is changed code; show it in a show block so the reviewer can read and comment on it`,
+        message: `"${item.text}" shows no code; add a show block with its key lines, or merge it into another chapter`,
       });
     }
   });
@@ -232,12 +242,16 @@ export function validateWalkthrough(
     }
   }
   problems.push(...checkInlineRefs(file, tree, index));
-  problems.push(...checkReadability(walkthrough, tree, index));
-  const covered = new Set([...walkthrough.stops.map((s) => s.path), ...walkthrough.notCovered]);
+  problems.push(...checkReadability(walkthrough, tree));
+  const covered = new Set([...walkthrough.stops.map((s) => s.path), ...walkthrough.notCovered, ...refPaths(tree)]);
   const { line } = notCoveredPaths(tree);
   for (const [path, f] of index.files) {
     if (!f.skipped && !covered.has(path)) {
-      problems.push({ file, line, message: `${path} is changed but neither shown nor listed under ## Not covered` });
+      problems.push({
+        file,
+        line,
+        message: `${path} is changed but not shown, linked (\`path:line\`) or listed under ## Not covered`,
+      });
     }
   }
   return { walkthrough, problems };
@@ -291,6 +305,7 @@ export function checkCommentRange(
   endLine?: number,
 ): string | null {
   if (!f) return `${path} is not changed in this diff`;
+  if (endLine !== undefined && endLine < line) return `${path}: endLine ${endLine} is before line ${line}`;
   const lines = diffLines(f, side);
   for (let n = line; n <= (endLine ?? line); n++) {
     if (!lines.has(n)) return `${path}:${n} (${side}) is not in the diff`;

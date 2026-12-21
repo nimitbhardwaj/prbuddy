@@ -62,42 +62,48 @@ low | medium | high: one sentence why.
 
 ## walkthrough.md
 
-The reviewer reads this top to bottom **instead of** the raw diff, and comments directly on the code in it. So it is mostly code, with just enough text to say what each piece is and what to look for. Think of the author sitting next to the reviewer, scrolling through the change: "this is where X happens; notice Y".
+The reviewer reads this first, to understand the change before checking it line by line in Files. Write it the way a senior engineer explains a change to a colleague: the story in plain words, with the few lines of code that prove each point. Files shows every line; the walkthrough shows what matters and why.
 
 **Shape**
 
-- `#` title, then a 2–4 sentence intro: what the change does and the order you'll go through it.
+- `#` title, then a 3–5 sentence intro: the problem, the approach, and the order you'll go through it.
+- Optional first chapter `## Overview`, text only: how the pieces fit together (the flow of a request, the steps of a job) as a short paragraph or a numbered list. Use it when the change has more than a few moving parts.
 - `##` chapters in reading order: the heart of the change first, consequences next, wiring, config and tests last. `###` sections and `####` subsections for big chapters; no deeper. Name headings after concepts ("Validating the token"), not file names.
-- Every section is **text, then code**, repeated:
-  1. 1–3 short sentences: what this code is for and what to check in it (an edge case, an invariant, a behaviour change).
-  2. A `show` block with the code. Its body is a one-line caption saying what to look at.
+- Each section tells its part of the story, then shows the evidence:
+  1. A paragraph of 2–5 sentences: what this part does, why it's built this way (the constraint, the alternative it avoids), what behaviour changed (before → after, for modified code), and what the reviewer should check.
+  2. A `show` block with the lines that prove it. Its body is a one-line caption saying what to look at.
+  3. Optionally 1–2 sentences after it, on a detail in those lines or what follows from them.
 
   ````markdown
   ### Rejecting expired tokens
 
-  The token is now checked before the session lookup, so an expired token never touches the database. Check the order of the two `if`s.
+  Before this change, an expired token still reached the session lookup and failed there, after a database round trip. Now the expiry is checked first, from the token alone, so expired requests never touch the database. The signature check still runs before anything trusts the token's claims; check that the two `if`s stay in this order.
 
   ```show src/auth/verify.ts:30-44
   Expiry check, then signature
   ```
+
+  The caller in `src/auth/middleware.ts:18` maps the new `TokenExpired` error to a 401, so clients see no change.
   ````
 
 **Code blocks (stops)**
 
-- One idea per stop, **at most 60 lines** (save rejects longer ones). Prefer 10–30. Split a long function or file into several stops, each with its own sentence.
-- Show the important parts of every changed hunk. For a new file, walk it in pieces: the types or entry point first, then the logic. A reviewer should not need to open the Files tab to understand the change.
-- Every section needs at least one stop (except `## Not covered` and `## Questions for the author`); save rejects a section that is only text. Merge thin sections instead.
-- Changed code you mention must be shown: an inline `` `path:line` `` pointing at changed lines is rejected unless a stop already covers those lines. Inline refs are for **unchanged** code, such as a caller or the old definition.
+- Show the lines that matter, not whole files: the decision, the tricky branch, the changed contract. Prefer 5–25 lines; **at most 60** (save rejects longer ones).
+- About one stop per 100–200 changed lines: around 10 for a 1,500-line change, 30–40 for 7,000. A few well-chosen stops beat showing everything.
+- **Text comes before every stop**: save rejects a stop right after a heading or right after another stop. If a function needs two stops, say what each part does.
+- Every `##` chapter shows some code (in it or in its sections), except `## Overview`, `## Not covered` and `## Questions for the author`. A section inside a chapter may be text only.
 
 **Text**
 
-- Short, plain sentences. No paragraph longer than 3 sentences between two stops.
+- Plain words and short sentences, but full explanations: roughly 40–100 words per stop. The reader should understand the change from the text alone and use the code to confirm it.
 - Explain what the code does and why; don't judge. Judgement goes in suggestions.
-- Don't repeat the code in words. Point at what matters ("the retry only runs for 5xx").
+- Don't narrate syntax ("then it loops over the list"); say what matters ("only 5xx responses are retried, so a 429 fails at once").
+- Refer to other code inline as `` `path:line` `` or `` `path:start-end` ``: changed or unchanged code (a caller, the old definition). It becomes a link.
 
-**End**
+**Coverage**
 
-- `## Not covered`: every changed, non-skipped file that has no `show` block, each with a one-line reason (e.g. "renames only", "test fixtures"). Every changed, non-skipped file must be in a `show` block or here.
+- Every changed, non-skipped file is shown in a stop, linked inline, or listed under `## Not covered`.
+- `## Not covered`: files the story doesn't discuss, grouped by reason, one bullet per group: `` - Tests for the parser: `src/a.test.ts`, `src/b.test.ts` ``.
 - Optional last chapter: `## Questions for the author`.
 
 ## suggestions.json
