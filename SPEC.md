@@ -10,7 +10,7 @@ Inspired by plannotator (a plan as a readable, annotatable document) and tuicr (
 
 ## 1. Principles
 
-- **The CLI is the backend.** Every action is a prbuddy command with `--json` output. The web UI (now), and later a TUI, a Neovim plugin and a VS Code extension, only use those commands: through `prbuddy <cmd> --json`, or through `prbuddy web`'s HTTP API, which serves the very same commands (10.1). No face talks to git, GitHub or the agent directly.
+- **The CLI is the backend.** Every action is a prbuddy command with `--json` output. The web UI and the TUI (now), and later a Neovim plugin and a VS Code extension, only use those commands: through `prbuddy <cmd> --json`, through `prbuddy web`'s HTTP API, which serves the very same commands (10.1), or in process (`prbuddy tui` runs them directly). No face talks to git, GitHub or the agent directly.
 - **Never touch the working tree.** Reviewing a colleague's PR must not need a checkout, a stash or a clean tree. Everything is read from git objects by SHA.
 - **The agent writes, the CLI checks.** The skill writes the brief, walkthrough and suggestions. The CLI validates every code reference against the real diff before saving.
 - **The human decides.** Suggested comments are drafts until kept. Nothing goes to GitHub until you press a button for it.
@@ -356,6 +356,8 @@ The server runs commands in-process (it's the same binary), not by spawning a CL
 | Toasts              | sonner                                                                                        |
 
 `prbuddy web` starts a Hono server on Bun, serving the built UI and the command API from 10.1. `/api/ask` and `/api/generate` stream SSE. Security: binds `127.0.0.1`; random token per start, in the opened URL and required on every `/api/*` call; requests whose `Host` isn't `127.0.0.1:<port>` or `localhost:<port>` are rejected (blocks DNS rebinding); bodies validated with zod.
+
+`prbuddy tui` is the same UI in the terminal (OpenTUI + React): Home, then a review with Brief, Walkthrough and Files, and a side panel for Comments or Ask. Every screen is a list of rows drawn only where visible, with vim keys: `j k`, counts, `gg G`, `C-d C-u`; `gb gw gf` for tabs; `J K` between stops or files; `]c [c` between changes; `V` to select lines, `c` to comment, `a` to ask, `x` to mark read or reviewed; `space c` / `space a` for the panel; `?` lists them all. It calls the commands in process, so there is no server or token.
 
 ### 11.2 Look and feel
 

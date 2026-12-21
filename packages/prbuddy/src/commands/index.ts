@@ -19,6 +19,7 @@ import { save } from '@/commands/save';
 import { grep, show } from '@/commands/show';
 import { skillInstall, skillShow } from '@/commands/skill';
 import { status } from '@/commands/status';
+import { tui } from '@/commands/tui';
 import { web } from '@/commands/web';
 
 /** The command table. Both the CLI (cli.ts) and the HTTP API (server.ts) are built from it. */
@@ -46,6 +47,7 @@ const commands = [
   skillInstall,
   skillShow,
   web,
+  tui,
 ] as const;
 
 /** Descriptions for command groups (the first word of multi-word names). */
@@ -55,7 +57,7 @@ export const groups: Record<string, string> = {
   gh: 'Sync comments with the GitHub pull request',
 };
 
-type HttpCommands = Exclude<(typeof commands)[number], { name: 'web' }>;
+type HttpCommands = Exclude<(typeof commands)[number], { name: 'web' | 'tui' }>;
 
 /** Typed map of the HTTP API, for the web app: `Api['comment add']['args' | 'result']`. */
 export type Api = {

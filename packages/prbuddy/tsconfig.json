@@ -1,5 +1,12 @@
 {
   "extends": "../../tsconfig.base.json",
-  "compilerOptions": { "paths": { "@/*": ["./src/*"], "@pkg/*": ["./*"] } },
+  "compilerOptions": {
+    "paths": {
+      "@/*": ["./src/*"],
+      "@pkg/*": ["./*"]
+    },
+    "jsx": "react-jsx",
+    "jsxImportSource": "@opentui/react"
+  },
   "include": ["src"]
 }
