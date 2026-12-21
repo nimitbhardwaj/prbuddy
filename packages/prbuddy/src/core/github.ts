@@ -53,7 +53,12 @@ export async function pullGithubComments(root: string, prUrl: string): Promise<G
   });
 }
 
-/** Merges pulled GitHub comments into ours: updates known ones by githubId, adds new ones. */
+const sameText = (a: string, b: string) => a.replaceAll('\r\n', '\n').trim() === b.replaceAll('\r\n', '\n').trim();
+
+/**
+ * Merges pulled GitHub comments into ours: updates known ones by githubId, adds new ones. One you pushed from here
+ * becomes the GitHub comment, so it isn't listed twice and replies to it stay in its thread.
+ */
 export function mergeGithubComments(
   comments: Comment[],
   pulled: GithubComment[],
@@ -72,16 +77,28 @@ export function mergeGithubComments(
       ...(g.replyTo ? { replyTo: `gh-${g.replyTo}` } : {}),
     };
     const known = byGithubId.get(g.githubId);
-    if (known) Object.assign(known, fields);
-    else {
-      comments.push({
-        id: `gh-${g.githubId}`,
-        ...fields,
-        source: 'github',
-        status: 'resolved',
-        githubId: g.githubId,
-        createdAt: g.createdAt,
-      });
+    if (known) {
+      Object.assign(known, fields);
+      continue;
+    }
+    const id = `gh-${g.githubId}`;
+    const fresh = { id, ...fields, source: 'github', status: 'resolved', githubId: g.githubId } as const;
+    // ponytail: matched by file and text, as a pending review has no comment ids yet. Two equal texts pair up in order.
+    const mine = comments.find(
+      (c) =>
+        c.status === 'pushed' &&
+        c.path === g.path &&
+        c.replyTo === fresh.replyTo &&
+        sameText(postedBody(c), g.untrustedBody),
+    );
+    if (mine) {
+      for (const c of comments) if (c.replyTo === mine.id) c.replyTo = id;
+      delete mine.fix; // GitHub's body has it
+      delete mine.suggestion;
+      delete mine.endLine;
+      Object.assign(mine, fresh);
+    } else {
+      comments.push({ ...fresh, createdAt: g.createdAt });
       added++;
     }
   }

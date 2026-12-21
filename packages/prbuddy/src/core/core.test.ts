@@ -4,14 +4,14 @@ import { join } from 'node:path';
 import { answer, decideAcp } from '@/agent/acp';
 import { allowCommand, decide } from '@/agent/adapter';
 import { claudeExecutable } from '@/agent/claude';
-import { allowedTools } from '@/agent/claude-cli';
-import { commentAdd, commentReply } from '@/commands/comment';
+import { allowedTools, claudeCliAgent } from '@/agent/claude-cli';
+import { commentAdd, commentEdit, commentReply } from '@/commands/comment';
 import { runCommand } from '@/commands/define';
 import { diff } from '@/commands/diff';
 import { ghPush } from '@/commands/github';
 import { progress, review } from '@/commands/review';
 import { save } from '@/commands/save';
-import { show } from '@/commands/show';
+import { grep, show } from '@/commands/show';
 import { loadConfig } from '@/core/config';
 import { type DiffFile, parseDiff, remapLine } from '@/core/diff';
 import { git } from '@/core/git';
@@ -334,6 +334,20 @@ describe('save validation', () => {
     expect(after.meta.since).toEqual({ headSha: head, files: ['src/a.ts'] });
   });
 
+  test('replying to a draft suggestion keeps it (and your reply) when you regenerate', async () => {
+    const repo = await makeFixture();
+    const ctx = { cwd: repo, home: tempDir() };
+    await writeFiles(repo, goodDraft);
+    await runCommand(save, B, ctx);
+    const [draft] = (await runCommand(review, B, ctx)).comments;
+    const reply = await runCommand(commentReply, { ...B, id: draft?.id, body: 'a long answer' }, ctx);
+    await writeFiles(repo, goodDraft);
+    await runCommand(save, B, ctx);
+    const ids = (await runCommand(review, B, ctx)).comments.map((c) => c.id);
+    expect(ids).toContain(reply.id);
+    expect(ids).toContain(reply.replyTo ?? '');
+  });
+
   test('the working tree is never touched', async () => {
     const repo = await makeFixture();
     await Bun.write(join(repo, 'src/a.ts'), 'local edit\n');
@@ -385,6 +399,36 @@ describe('agent permission policy', () => {
     await writeFiles(home, { '.config/prbuddy/config.json': JSON.stringify({ acp: { command: 'gemini' } }) });
     expect((await loadConfig(repo, home)).acp?.command).toBe('gemini');
   });
+  test('a quoted regex may use shell characters; nothing outside the quotes may', () => {
+    for (const re of ['foo|bar', 'fn\\(', 'end$', '(a|b){2}', 'say "hi"'])
+      expect(allowCommand('ask', `prbuddy grep '${re}' --pr 5`).allow).toBe(true);
+    for (const cmd of [
+      "prbuddy grep 'a' ; rm -rf 'b'",
+      `prbuddy grep "'" ; rm -rf / '"'`,
+      "prbuddy grep \\' ; rm -rf / '",
+      "prbuddy grep $'a'",
+      "prbuddy grep 'a\\'b' ; rm -rf / ; 'c'", // in fish, \\' doesn't end the quote
+      "prbuddy show x #'\nrm -rf /\n'",
+      'prbuddy grep "$(id)"',
+    ])
+      expect(allowCommand('ask', cmd).allow).toBe(false);
+  });
+  test('quitting stops a running agent', async () => {
+    const dir = tempDir();
+    await Bun.write(join(dir, 'claude'), '#!/bin/sh\nexec sleep 30\n');
+    chmodSync(join(dir, 'claude'), 0o755);
+    const before = process.env.PRBUDDY_CLAUDE;
+    process.env.PRBUDDY_CLAUDE = join(dir, 'claude');
+    try {
+      const abort = new AbortController();
+      const run = claudeCliAgent.run({ root: dir, mode: 'ask', prompt: 'hi', env: {}, emit: () => {}, abort });
+      setTimeout(() => abort.abort(), 50);
+      await expect(run).rejects.toThrow('claude');
+    } finally {
+      if (before === undefined) delete process.env.PRBUDDY_CLAUDE;
+      else process.env.PRBUDDY_CLAUDE = before;
+    }
+  }, 3000);
   test('ask is read-only', () => {
     expect(decide('ask', root, 'Bash', { command: 'prbuddy show src/a.ts --pr 1' }).allow).toBe(true);
     expect(decide('ask', root, 'Bash', { command: 'prbuddy save' }).allow).toBe(false);
@@ -442,6 +486,53 @@ describe('agent permission policy', () => {
     expect(decideAcp(run, req('read', [{ path: '/repo/src/a.ts' }])).allow).toBe(true);
     expect(decideAcp(run, req('read', [{ path: '/etc/passwd' }])).allow).toBe(false);
     expect(decideAcp(run, req('search')).allow).toBe(false);
+  });
+});
+
+describe('git', () => {
+  test("someone's git config doesn't change the diff or the search", async () => {
+    const repo = await makeRepo();
+    await commit(repo, 'base', { 'a/x.ts': '1\n2\n3\n', 'up.txt': 'one\n', '.gitattributes': '*.txt diff=up\n' });
+    await git(repo, ['checkout', '-q', '-b', 'feat/x']);
+    await commit(repo, 'change', { 'a/x.ts': '1\ntwo\n3\n', 'up.txt': 'two\n', 'b/blob': '\0\0' });
+    const ctx = { cwd: repo, home: tempDir() };
+    const read = async () => [
+      (await runCommand(diff, B, ctx)).files,
+      (await runCommand(grep, { ...B, pattern: 'two' }, ctx)).matches,
+    ];
+    const plain = await read();
+    expect((plain[0] as { path: string }[]).map((f) => f.path)).toEqual(['a/x.ts', 'b/blob', 'up.txt']);
+    const config = { 'diff.noprefix': 'true', 'diff.up.textconv': 'tr a-z A-Z <', 'diff.context': '0' };
+    for (const [k, v] of Object.entries({ ...config, 'grep.column': 'true', 'color.ui': 'always' }))
+      await git(repo, ['config', k, v]);
+    expect(await read()).toEqual(plain);
+  });
+
+  test('a PR is fetched from the repo it is in, not from your fork', async () => {
+    const dir = tempDir();
+    const src = await makeRepo();
+    await git(src, ['checkout', '-q', '-b', 'pr']);
+    await commit(src, 'pr', { 'x.ts': 'x\n' });
+    const head = (await git(src, ['rev-parse', 'HEAD'])).trim();
+    await git(src, ['checkout', '-q', 'main']);
+    for (const bare of ['me/r.git', 'o/r.git']) await git(dir, ['clone', '-q', '--bare', src, bare]);
+    await git(join(dir, 'o/r.git'), ['update-ref', 'refs/pull/7/head', head]);
+    await git(dir, ['clone', '-q', join(dir, 'me/r.git'), 'work']);
+    const work = join(dir, 'work');
+    const info = { number: 7, title: 't', body: '', author: { login: 'a' }, state: 'OPEN', isDraft: false, labels: [] };
+    const pr = { ...info, url: 'https://github.com/o/r/pull/7', baseRefName: 'main', headRefName: 'pr' };
+    await Bun.write(join(dir, 'gh'), `#!/bin/sh\necho '${JSON.stringify({ ...pr, headRefOid: head })}'\n`);
+    chmodSync(join(dir, 'gh'), 0o755);
+    const before = process.env.PRBUDDY_GH;
+    process.env.PRBUDDY_GH = join(dir, 'gh');
+    try {
+      const run = () => runCommand(diff, { pr: '7' }, { cwd: work, home: dir });
+      await expect(run()).rejects.toThrow('git remote add');
+      await git(work, ['remote', 'add', 'upstream', join(dir, 'o/r.git')]);
+      expect((await run()).files.map((f) => f.path)).toEqual(['x.ts']);
+    } finally {
+      process.env.PRBUDDY_GH = before;
+    }
   });
 });
 
@@ -529,6 +620,38 @@ describe('github', () => {
     } finally {
       process.env.PRBUDDY_GH = before;
     }
+  });
+
+  test('a comment you pushed comes back from GitHub as itself, with its replies', () => {
+    const g = { path: 'a.ts', line: 9, side: 'new' as const, outdated: false, createdAt: '' };
+    const { comments, added } = mergeGithubComments(
+      [
+        { ...base, id: 'mine', path: 'a.ts', line: 2, side: 'new', body: 'Use 2', fix: '2', status: 'pushed' },
+        { ...base, id: 'later', path: 'a.ts', line: 2, side: 'new', body: 'more', replyTo: 'mine' },
+      ],
+      [
+        { ...g, githubId: 7, author: 'nimit', untrustedBody: 'Use 2\r\n\r\n```suggestion\r\n2\r\n```' },
+        { ...g, githubId: 8, author: 'bob', untrustedBody: 'done', replyTo: 7 },
+      ],
+    );
+    expect(added).toBe(1);
+    expect(comments.map((c) => [c.id, c.replyTo])).toEqual([
+      ['gh-7', undefined],
+      ['later', 'gh-7'],
+      ['gh-8', 'gh-7'],
+    ]);
+    expect(comments[0]).toMatchObject({ source: 'github', githubId: 7, line: 9 });
+    expect(comments[0]?.fix).toBeUndefined(); // it's in the body now
+  });
+
+  test('a pushed comment cannot be edited here: GitHub has it', async () => {
+    const repo = await makeFixture();
+    const ctx = { cwd: repo, home: tempDir() };
+    await writeFiles(repo, goodDraft);
+    await runCommand(save, B, ctx);
+    const path = join(repo, '.prbuddy/reviews/branch-feat-x/comments.json');
+    await Bun.write(path, JSON.stringify([{ ...base, id: 'p', body: 'posted', status: 'pushed' }]));
+    await expect(runCommand(commentEdit, { ...B, id: 'p', body: 'new' }, ctx)).rejects.toThrow('already on GitHub');
   });
 
   test('pull merges by GitHub id', () => {

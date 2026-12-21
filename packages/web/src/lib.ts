@@ -1,52 +1,11 @@
 import { hunksOf, type Range } from '@/core/present';
 import type { Result } from '~/api';
 
-export { reviewTime, riskOf, scopeToHunk, threadsByLine } from '@/core/present';
+export { langOf, reviewTime, riskOf, scopeToHunk, threadsByLine } from '@/core/present';
 
 export type ReviewData = Result<'review'>;
 export type ReviewFile = ReviewData['files'][number];
 export type Comment = ReviewData['comments'][number];
-
-const LANGS: Record<string, string> = {
-  ts: 'typescript',
-  tsx: 'tsx',
-  js: 'javascript',
-  jsx: 'jsx',
-  mjs: 'javascript',
-  cjs: 'javascript',
-  py: 'python',
-  rb: 'ruby',
-  go: 'go',
-  rs: 'rust',
-  java: 'java',
-  kt: 'kotlin',
-  swift: 'swift',
-  c: 'c',
-  h: 'c',
-  cc: 'cpp',
-  cpp: 'cpp',
-  hpp: 'cpp',
-  cs: 'csharp',
-  php: 'php',
-  scala: 'scala',
-  sh: 'bash',
-  bash: 'bash',
-  zsh: 'bash',
-  css: 'css',
-  scss: 'scss',
-  html: 'xml',
-  xml: 'xml',
-  vue: 'xml',
-  json: 'json',
-  yml: 'yaml',
-  yaml: 'yaml',
-  toml: 'ini',
-  md: 'markdown',
-  sql: 'sql',
-  lua: 'lua',
-};
-
-export const langOf = (path: string) => LANGS[path.split('.').pop()?.toLowerCase() ?? ''] ?? 'plaintext';
 
 /** Unified-diff text for one file (optionally only the hunks' lines near [start, end]), for @git-diff-view. */
 export function patchOf(file: ReviewFile, range?: Range): string {

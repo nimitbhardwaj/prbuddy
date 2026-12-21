@@ -5,7 +5,7 @@ import { changeIndex, openRepo } from '@/commands/shared';
 import { type Change, findInjection, loadChange } from '@/core/change';
 import { type DiffFile, diffLines, parseDiff, remapLine } from '@/core/diff';
 import { PrbuddyError } from '@/core/errors';
-import { revParse, tryGit } from '@/core/git';
+import { diffPatch, revParse } from '@/core/git';
 import {
   type Comment,
   clearDraft,
@@ -66,7 +66,7 @@ function metaOf(change: Change): Meta {
 
 /** What changed from the last saved review's head to this one, per file. Null if the old head is gone. */
 async function changesSince(root: string, oldHead: string, newHead: string): Promise<DiffFile[] | null> {
-  const patch = await tryGit(root, ['diff', '--no-color', '--no-ext-diff', '--find-renames', '-U0', oldHead, newHead]);
+  const patch = await diffPatch(root, oldHead, newHead, 0).catch(() => null);
   return patch === null ? null : parseDiff(patch);
 }
 
@@ -82,9 +82,9 @@ function follow(c: Comment, since: DiffFile[]): boolean {
 }
 
 /**
- * Regenerating keeps your comments: old suggestion drafts are replaced by the new ones. After new commits,
- * comments move with their lines; a comment whose lines changed or left the diff is outdated, for good (like
- * GitHub's).
+ * Regenerating keeps your comments: old suggestion drafts are replaced by the new ones, except those you replied to
+ * (your reply would lose its thread). After new commits, comments move with their lines; a comment whose lines
+ * changed or left the diff is outdated, for good (like GitHub's).
  */
 function mergeComments(
   existing: Comment[],
@@ -93,7 +93,8 @@ function mergeComments(
   since: DiffFile[] | null,
 ): Comment[] {
   const files = new Map(change.files.map((f) => [f.path, f]));
-  const kept = existing.filter((c) => !(c.source === 'suggestion' && c.status === 'draft'));
+  const answered = new Set(existing.map((c) => c.replyTo));
+  const kept = existing.filter((c) => c.source !== 'suggestion' || c.status !== 'draft' || answered.has(c.id));
   for (const c of kept) {
     if (!c.path || !c.line || c.source === 'github') continue;
     const moved = since ? follow(c, since) : true;
@@ -210,6 +211,6 @@ export const save = defineCommand({
     [
       `prbuddy: saved review ${r.id}: ${r.stops} stops, ${r.suggestions} suggestions`,
       ...r.warnings.map((w) => `warning: ${w}`),
-      'Open it with: prbuddy web',
+      'Open it with: prbuddy web (or prbuddy tui)',
     ].join('\n'),
 });

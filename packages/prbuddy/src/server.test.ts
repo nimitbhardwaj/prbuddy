@@ -39,6 +39,14 @@ describe('server', () => {
     expect(((await res.json()) as { error: { code: string } }).error.code).toBe('bad_request');
   });
 
+  test('the page may load nothing from other sites, so AI-written Markdown cannot leak code through an image', async () => {
+    const res = await (await app()).fetch(new Request(`http://${HOST}/`, { headers: { host: HOST } }));
+    const csp = res.headers.get('content-security-policy') ?? '';
+    expect(csp).toContain("default-src 'none'");
+    expect(csp).toContain("connect-src 'self'");
+    expect(csp).toMatch(/img-src [^;*]*data: https:\/\/github\.com https:\/\/\*\.githubusercontent\.com;/);
+  });
+
   test('CLI-only commands are not exposed', async () => {
     expect((await (await app()).fetch(post('/api/web', {}))).status).toBe(404);
   });

@@ -13,8 +13,8 @@ export function keyName(e: Pick<KeyEvent, 'name' | 'ctrl' | 'meta' | 'shift' | '
   return e.name;
 }
 
-/** Called with the count typed before the keys (`5j` → 5), or 1. */
-export type Bindings = Record<string, (count: number) => void>;
+/** Called with the count typed before the keys (`5j` → 5), or 1; `given` tells `1G` from `G`. */
+export type Bindings = Record<string, (count: number, given: boolean) => void>;
 
 /**
  * Vim-style key sequences: a count prefix (`12G`), multi-key bindings written with spaces (`g g`, `] ]`,
@@ -43,10 +43,10 @@ export function createKeySequencer(timeoutMs = 1000) {
     const seq = [...pending, key].join(' ');
     const fn = bindings[seq];
     if (fn) {
-      const n = count ? Number(count) : 1;
+      const typed = count;
       pending = [];
       count = '';
-      fn(n);
+      fn(Number(typed || 1), typed !== '');
       return true;
     }
     if (Object.keys(bindings).some((b) => b.startsWith(`${seq} `))) {
@@ -58,7 +58,7 @@ export function createKeySequencer(timeoutMs = 1000) {
     count = '';
     // A key that breaks a sequence still counts on its own (`g` then `j` moves down).
     if (wasPending && bindings[key]) {
-      bindings[key](1);
+      bindings[key](1, false);
       return true;
     }
     return false;

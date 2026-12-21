@@ -3,7 +3,7 @@ import { z } from 'zod';
 import type { CliOption } from '@/commands/define';
 import type { Config } from '@/core/config';
 import { PrbuddyError } from '@/core/errors';
-import { ghJson } from '@/core/gh';
+import { ghJson, repoFromPrUrl } from '@/core/gh';
 import { git, revParse, tryGit } from '@/core/git';
 
 export const REVIEW_ID = /^(pr-\d+|branch-[a-z0-9._-]+)$/;
@@ -151,12 +151,23 @@ interface GhPr {
 
 const PR_FIELDS = 'number,title,body,url,author,state,isDraft,baseRefName,headRefName,headRefOid,labels';
 
-async function fetchPrRefs(root: string, pr: GhPr): Promise<string | null> {
+/** The remote of the repo a PR is in. When you cloned your fork that's `upstream` or so, not `origin`. */
+async function remoteOf(root: string, prUrl: string): Promise<string | undefined> {
+  const { host, owner, repo } = repoFromPrUrl(prUrl);
+  const out = (await tryGit(root, ['config', '--get-regexp', String.raw`^remote\..*\.url$`])) ?? '';
+  const slug = new RegExp(`[/:]${RegExp.escape(`${owner}/${repo}`)}(\\.git)?/?$`, 'i');
+  const remotes = out.split('\n').filter((l) => slug.test(l));
+  // An SSH alias (`git@work:o/r`) hides the host, so it only breaks ties.
+  const line = remotes.find((l) => l.includes(host)) ?? remotes[0];
+  return line && /^remote\.(.*)\.url /.exec(line)?.[1];
+}
+
+async function fetchPrRefs(root: string, remote: string, pr: GhPr): Promise<string | null> {
   await git(root, [
     'fetch',
     '--no-tags',
     '--quiet',
-    'origin',
+    remote,
     `+refs/pull/${pr.number}/head:refs/prbuddy/pr/${pr.number}`,
     `+refs/heads/${pr.baseRefName}:refs/prbuddy/pr/${pr.number}-base`,
   ]);
@@ -166,8 +177,22 @@ async function fetchPrRefs(root: string, pr: GhPr): Promise<string | null> {
 async function resolvePr(root: string, pr: string): Promise<Target> {
   const info = await ghJson<GhPr>(root, ['pr', 'view', pr, '--json', PR_FIELDS]);
   const warnings: string[] = [];
-  let headSha = await fetchPrRefs(root, info);
-  if (headSha !== info.headRefOid) headSha = await fetchPrRefs(root, info);
+  const remote = await remoteOf(root, info.url);
+  // No remote matches: a renamed repo still works through origin, but only the PR's own commit proves it's the same one.
+  const fetchHead = () =>
+    fetchPrRefs(root, remote ?? 'origin', info).catch((err: unknown) => {
+      if (remote) throw err;
+      return null;
+    });
+  let headSha = await fetchHead();
+  if (headSha !== info.headRefOid) headSha = await fetchHead();
+  if (!remote && headSha !== info.headRefOid) {
+    const repo = info.url.replace(/\/pull\/\d+.*$/, '');
+    throw new PrbuddyError(
+      'external',
+      `PR #${info.number} is in ${repo}, and no remote here points to it: run \`git remote add upstream ${repo}\``,
+    );
+  }
   if (headSha !== info.headRefOid) {
     warnings.push(`the PR head moved while fetching; reviewing ${headSha?.slice(0, 7)}`);
   }
@@ -204,6 +229,7 @@ export async function resolveTarget(root: string, args: TargetArgs, config: Conf
     if (m?.[1]) return resolvePr(root, m[1]);
     throw new PrbuddyError('bad_request', 'pass --branch <name> for a branch review (its name is not in the id)');
   }
-  if (args.pr) return resolvePr(root, String(prNumber(args.pr)));
+  // A URL goes to gh whole: its number alone would mean this repo's PR, whatever repo the URL names.
+  if (args.pr) return resolvePr(root, /^https?:/.test(args.pr) ? args.pr : String(prNumber(args.pr)));
   return resolveBranch(root, args.branch ?? (await currentBranch(root)), args, config);
 }

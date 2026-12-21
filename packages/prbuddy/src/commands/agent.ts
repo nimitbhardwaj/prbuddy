@@ -37,6 +37,7 @@ export const askCommand = defineCommand({
       threadId: args.thread,
       anchor: args.anchor,
       emit: ctx.emit ?? (() => {}),
+      abort: ctx.abort,
     });
   },
   format: (r) => `${r.answer}\n\n(thread ${r.threadId}: continue with --thread ${r.threadId})`,
@@ -57,10 +58,11 @@ export const generateCommand = defineCommand({
       args,
       id: await reviewId(repo.root, args),
       emit: ctx.emit ?? (() => {}),
+      abort: ctx.abort,
     });
   },
   format: (r) =>
     r.saved
-      ? `prbuddy: review ${r.id} is ready. Open it with: prbuddy web`
+      ? `prbuddy: review ${r.id} is ready. Open it with: prbuddy web (or prbuddy tui)`
       : `prbuddy: the agent finished without saving a review.\n${r.text}`,
 });

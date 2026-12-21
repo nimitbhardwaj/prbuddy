@@ -80,9 +80,10 @@ function useGenerate() {
     progress(row.id, '');
     try {
       const r = await consent.run((yes) =>
-        stream('generate', { ...row.target, yes }, (e) =>
-          progress(row.id, e.type === 'tool' ? `${e.name} ${e.detail}` : e.type === 'status' ? e.text : undefined),
-        ),
+        stream('generate', { ...row.target, yes }, (e) => {
+          // Text says nothing about progress; no entry at all would mean "not running" and bring the button back.
+          if (e.type !== 'text') progress(row.id, e.type === 'tool' ? `${e.name} ${e.detail}` : e.text);
+        }),
       );
       if (r.saved)
         toast.success(`Review ready: ${row.title}`, {

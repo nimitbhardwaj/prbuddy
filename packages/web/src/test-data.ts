@@ -68,7 +68,7 @@ export const review: ReviewData = {
   threads: [],
 };
 
-const list: Result<'list'> = {
+export const list: Result<'list'> = {
   reviews: [{ id: 'branch-feat-x', title: 'Add b', headSha: 'b'.repeat(40), createdAt: '', read: 0, stops: 1 }],
   openPrs: [],
   requested: [],
@@ -79,13 +79,16 @@ const list: Result<'list'> = {
 };
 
 /** Answers the app's API calls from the data above (or `data`); records what was called. */
-export function fakeApi(calls: { name: string; body: unknown }[] = [], data: { review?: ReviewData } = {}) {
+export function fakeApi(
+  calls: { name: string; body: unknown }[] = [],
+  data: { review?: ReviewData; list?: Result<'list'> } = {},
+) {
   globalThis.fetch = (async (input: RequestInfo | URL, init?: RequestInit) => {
     const name = String(input)
       .replace(/^.*\/api\//, '')
       .replaceAll('/', ' ');
     calls.push({ name, body: JSON.parse(String(init?.body ?? '{}')) });
-    const result = name === 'review' ? (data.review ?? review) : name === 'list' ? list : {};
+    const result = name === 'review' ? (data.review ?? review) : name === 'list' ? (data.list ?? list) : {};
     return new Response(JSON.stringify(result), { headers: { 'content-type': 'application/json' } });
   }) as typeof fetch;
   return calls;

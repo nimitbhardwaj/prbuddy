@@ -40,7 +40,8 @@ export const grep = defineCommand({
   async run(args, ctx) {
     const repo = await openRepo(ctx);
     const sha = await headSha(repo, args);
-    const out = (await tryGit(repo.root, ['grep', '-n', '-I', '-E', '-e', args.pattern, sha])) ?? '';
+    const out =
+      (await tryGit(repo.root, ['grep', '--no-color', '--no-column', '-n', '-I', '-E', '-e', args.pattern, sha])) ?? '';
     const matches = out
       .split('\n')
       .filter(Boolean)

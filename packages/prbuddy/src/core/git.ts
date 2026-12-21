@@ -14,6 +14,15 @@ export async function tryGit(cwd: string, args: string[]): Promise<string | null
   }
 }
 
+/**
+ * The patch between two commits. Every option that shapes it is given here: someone's git config (`diff.noprefix`,
+ * a textconv filter, `diff.context`) must not change the paths, code or line numbers prbuddy reads from it.
+ */
+export function diffPatch(cwd: string, from: string, to: string, context = 3): Promise<string> {
+  const plain = ['--no-color', '--no-ext-diff', '--no-textconv', '--submodule=short', '--find-renames'];
+  return git(cwd, ['diff', ...plain, '--src-prefix=a/', '--dst-prefix=b/', `-U${context}`, from, to]);
+}
+
 export async function repoRoot(cwd: string): Promise<string> {
   const out = await tryGit(cwd, ['rev-parse', '--show-toplevel']);
   if (out === null) throw new PrbuddyError('not_a_repo', 'not inside a git repository');

@@ -5,7 +5,7 @@ import { act, cleanup, fireEvent, render, renderHook, screen, waitFor, within } 
 import { mockAllIsIntersecting, setupIntersectionMocking } from 'react-intersection-observer/test-utils';
 import { createAppRouter } from '~/router';
 import { useTheme, useUi } from '~/store';
-import { fakeApi, review } from '~/test-data';
+import { fakeApi, list, review } from '~/test-data';
 
 setupIntersectionMocking(mock as never);
 afterEach(cleanup);
@@ -210,6 +210,36 @@ describe('home', () => {
     expect(await screen.findByText(/Ready · 0\/1 read/)).toBeTruthy();
     fireEvent.mouseDown(screen.getByRole('tab', { name: /Open PRs/ }));
     expect(await screen.findByText(/gh auth login/)).toBeTruthy();
+  });
+});
+
+describe('generate', () => {
+  test('the row keeps its progress while the agent writes text, so it cannot be started twice', async () => {
+    open('/', { list: { ...list, reviews: [] } });
+    const button = await screen.findByRole('button', { name: 'Generate' });
+    const real = globalThis.fetch;
+    let send = (_: unknown) => {};
+    globalThis.fetch = (async (url: string, init: RequestInit) => {
+      if (!String(url).endsWith('/generate')) return real(url, init);
+      const body = new ReadableStream({
+        start(c) {
+          send = (e) => c.enqueue(new TextEncoder().encode(`data: ${JSON.stringify(e)}\n\n`));
+        },
+      });
+      return new Response(body, { headers: { 'content-type': 'text/event-stream' } });
+    }) as typeof fetch;
+    try {
+      fireEvent.click(button);
+      await waitFor(() => expect(screen.queryByText('Generating…')).toBeTruthy());
+      await act(async () => send({ type: 'tool', name: 'Bash', detail: 'prbuddy diff' }));
+      expect(await screen.findByText('Bash prbuddy diff')).toBeTruthy();
+      await act(async () => send({ type: 'text', text: 'Now I will…' }));
+      await act(() => new Promise((r) => setTimeout(r, 20)));
+      expect(screen.queryByText('Bash prbuddy diff')).toBeTruthy();
+    } finally {
+      globalThis.fetch = real;
+      useUi.setState({ generating: {} });
+    }
   });
 });
 

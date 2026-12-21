@@ -1,6 +1,6 @@
 import type { Config } from '@/core/config';
 import { type DiffFile, parseDiff } from '@/core/diff';
-import { git } from '@/core/git';
+import { diffPatch, git } from '@/core/git';
 import { computeSkips, loadRules, type Rules, type SkipReason } from '@/core/rules';
 import type { Target } from '@/core/target';
 
@@ -33,14 +33,7 @@ async function commitsOf(root: string, target: Target): Promise<Change['commits'
 }
 
 export async function loadChange(root: string, target: Target): Promise<Change> {
-  const patch = await git(root, [
-    'diff',
-    '--no-color',
-    '--no-ext-diff',
-    '--find-renames',
-    target.mergeBase,
-    target.headSha,
-  ]);
+  const patch = await diffPatch(root, target.mergeBase, target.headSha);
   const files = parseDiff(patch);
   const rules = await loadRules(root, target.baseSha);
   const skips = await computeSkips(root, rules, target.baseSha, target.headSha, files);

@@ -11,6 +11,8 @@ export interface Context {
   home: string;
   /** Set when the caller wants progress events (CLI `--stream`, or SSE from the server). */
   emit?: (event: StreamEvent) => void;
+  /** Stops the agent ask or generate runs. */
+  abort?: AbortController;
 }
 
 export interface CliOption {

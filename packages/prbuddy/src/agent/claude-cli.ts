@@ -29,7 +29,14 @@ export const claudeCliAgent: Agent = {
     if (run.sessionId) args.push('--resume', run.sessionId);
     let proc: Bun.Subprocess<'pipe', 'pipe', 'pipe'>;
     try {
-      proc = Bun.spawn(args, { cwd: run.root, env: run.env, stdin: 'pipe', stdout: 'pipe', stderr: 'pipe' });
+      proc = Bun.spawn(args, {
+        cwd: run.root,
+        env: run.env,
+        stdin: 'pipe',
+        stdout: 'pipe',
+        stderr: 'pipe',
+        signal: run.abort?.signal,
+      });
     } catch {
       throw new PrbuddyError('external', '`claude` is not installed or not on PATH');
     }

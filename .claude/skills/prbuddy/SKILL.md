@@ -24,7 +24,7 @@ You prepare a review for a **human** reviewer. You write a short brief, a walkth
    - `walkthrough.md`
    - `suggestions.json`
 5. Run `prbuddy save <target>`. It checks every line reference against the diff, then stores the review next to the draft (`brief.md`, `walkthrough.md`, `comments.json`, …) and removes the draft. If it prints problems (`file:line: message`), fix the files and run it again until it passes.
-6. Tell the user the review is ready and that `prbuddy web` opens it.
+6. Tell the user the review is ready and that `prbuddy web` (browser) or `prbuddy tui` (terminal) opens it.
 
 If `prbuddy diff` says the change is too big, tell the user and stop; don't use `--force` unless they ask. If it reports area mode, read and write one area at a time with `prbuddy diff <target> --path '<glob>' --json`, using the areas it lists, and give each area its own `##` chapter (or a few), with its own stops.
 

@@ -83,6 +83,7 @@ export interface AskInput {
   threadId?: string;
   anchor?: string;
   emit: (event: StreamEvent) => void;
+  abort?: AbortController;
 }
 
 export async function ask(input: AskInput): Promise<{ threadId: string; answer: string }> {
@@ -107,13 +108,17 @@ export async function ask(input: AskInput): Promise<{ threadId: string; answer: 
       mode: 'ask',
       env,
       emit: input.emit,
+      abort: input.abort,
       prompt: `${await contextFor(review)}${replay(thread)}\n\nReviewer: ${question}`,
     });
   let result: Awaited<ReturnType<typeof fresh>>;
   if (resume) {
     result = await agent
-      .run({ root, mode: 'ask', env, emit: input.emit, sessionId: resume, prompt: question })
-      .catch(fresh);
+      .run({ root, mode: 'ask', env, emit: input.emit, abort: input.abort, sessionId: resume, prompt: question })
+      .catch((err) => {
+        if (input.abort?.signal.aborted) throw err;
+        return fresh();
+      });
   } else result = await fresh();
 
   const at = new Date().toISOString();

@@ -16,6 +16,8 @@ export interface AgentRun {
   sessionId?: string;
   env: Record<string, string>;
   emit: (event: StreamEvent) => void;
+  /** Stops the agent. */
+  abort?: AbortController;
 }
 
 interface AgentResult {
@@ -38,7 +40,11 @@ const SHELL_META = /[;&|`$<>(){}\n\\]/;
 /** May the agent run this shell command? Only prbuddy's read commands (and save, while generating). */
 export function allowCommand(mode: Mode, command: string): Decision {
   const cmd = command.trim();
-  if (SHELL_META.test(cmd))
+  // '…' is literal to the shell, so a quoted regex may hold `|` or `$`. A `"` could turn a `'` into plain text, so
+  // then the whole command is checked; a newline is refused anywhere (after a `#` it would start a new command).
+  const bare = cmd.replace(/'[^']*'/g, '');
+  const unsafe = bare.includes('"') ? SHELL_META.test(cmd) : SHELL_META.test(bare) || bare.includes("'");
+  if (cmd.includes('\n') || unsafe)
     return { allow: false, reason: 'only a single prbuddy command is allowed (no pipes, chaining or substitution)' };
   const allowed =
     mode === 'generate' ? /^prbuddy (show|diff|grep|save|skill show)(\s|$)/ : /^prbuddy (show|diff|grep)(\s|$)/;

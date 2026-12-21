@@ -28,6 +28,12 @@ function find(comments: Comment[], id: string): Comment {
   return c;
 }
 
+/** What's on GitHub is changed on GitHub: an edit here would never get there. */
+function refuseOnGithub(c: Comment): void {
+  if (c.source === 'github' || c.status === 'pushed')
+    throw new PrbuddyError('bad_request', `comment ${c.id} is already on GitHub`);
+}
+
 const idArgs = z.object({ ...targetShape, id: z.string().min(1) });
 
 export const commentAdd = defineCommand({
@@ -131,7 +137,7 @@ export const commentEdit = defineCommand({
   run: (args, ctx) =>
     editComments(args, ctx, (comments) => {
       const c = find(comments, args.id);
-      if (c.source === 'github') throw new PrbuddyError('bad_request', "GitHub comments can't be edited here");
+      refuseOnGithub(c);
       c.body = args.body;
       if (c.status === 'draft') c.status = 'kept';
       return c;
@@ -149,8 +155,7 @@ function setStatus<const N extends string>(name: N, description: string, status:
     run: (args, ctx) =>
       editComments(args, ctx, (comments) => {
         const c = find(comments, args.id);
-        if (c.source === 'github' || c.status === 'pushed')
-          throw new PrbuddyError('bad_request', `comment ${c.id} is already on GitHub`);
+        refuseOnGithub(c);
         c.status = status;
         return c;
       }),

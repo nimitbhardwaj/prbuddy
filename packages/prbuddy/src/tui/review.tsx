@@ -3,13 +3,30 @@ import { useRenderer } from '@opentui/react';
 import { useCallback, useEffect, useMemo, useState } from 'react';
 import type { Side } from '@/core/diff';
 import { reviewTime, riskOf } from '@/core/present';
-import { useCommand, withConsent } from '@/tui/data';
-import { consentRows } from '@/tui/home';
+import { AskPanel } from '@/tui/ask';
+import { useCommand } from '@/tui/data';
 import { type LineTarget, refText, useLineSelection } from '@/tui/lines';
-import { authorName, blank, diffRows, markdownRows, type Row, type Seg } from '@/tui/rows';
-import { type Args, chip, Pager, type Result, RowView, useCursor, useKeys, useTui } from '@/tui/ui';
+import {
+  authorName,
+  bar,
+  blank,
+  commentMarkdown,
+  diffRows,
+  diffSquares,
+  kindTag,
+  markdownRows,
+  pathSegs,
+  type Row,
+  type Seg,
+  spread,
+  tag,
+  toneOf,
+  widthOf,
+  wrap,
+} from '@/tui/rows';
+import { type Args, Pager, type Result, RowView, Tabs, useCursor, useKeys, useTui } from '@/tui/ui';
 
-type Review = Result<'review'>;
+export type Review = Result<'review'>;
 type Comment = Review['comments'][number];
 export type Tab = 'brief' | 'walkthrough' | 'files';
 type Panel = 'comments' | 'ask';
@@ -20,9 +37,6 @@ export interface FilesTarget {
 }
 
 const short = (sha: string) => sha.slice(0, 7);
-const repeat = (n: number, f: () => void) => {
-  for (let i = 0; i < n; i++) f();
-};
 
 /** Shared by the tabs: run a command that changes the review, then reload it. */
 function useActions(id: string, reload: () => void) {
@@ -63,48 +77,105 @@ function useActions(id: string, reload: () => void) {
   return { act, comment };
 }
 
-/** The Brief: facts as chips, then the agent's brief. */
-function briefRows(r: Review, width: number, t: ReturnType<typeof useTui>['theme']): Row[] {
-  const add = r.files.reduce((n, f) => n + f.additions, 0);
-  const del = r.files.reduce((n, f) => n + f.deletions, 0);
-  const reviewed = r.files.filter((f) => !f.skipped).reduce((n, f) => n + f.additions + f.deletions, 0);
-  const risk = riskOf(r.brief);
-  const suggestions = r.comments.filter((c) => c.source === 'suggestion' && c.status !== 'dismissed').length;
-  const skipped = Object.keys(r.meta.skipped).length;
-  const chips: Seg[] = [
-    ...chip(`${r.files.length} files`, t.muted),
-    { text: `+${add} `, fg: t.add },
-    { text: `−${del}  `, fg: t.del },
-    ...chip(`≈ ${reviewTime(reviewed)} to review`, t.muted),
-    ...(r.meta.since?.files.length
-      ? chip(`${r.meta.since.files.length} changed since ${short(r.meta.since.headSha)} (S in Files)`, t.accentFg)
-      : []),
-    ...(risk ? chip(`${risk} risk`, risk === 'high' ? t.del : risk === 'medium' ? t.warn : t.add) : []),
-    ...chip(`${suggestions} suggestions`, t.accentFg),
-    ...(skipped ? chip(`${skipped} skipped`, t.muted) : []),
-    ...(r.meta.rulesEdited ? chip('Edits REVIEW.md', t.warn) : []),
-    ...(r.meta.injection.length ? chip(`Possible AI-directed text (${r.meta.injection.length})`, t.warn) : []),
-  ];
-  const rows: Row[] = [{ segs: [{ text: ' ' }, ...chips] }, blank()];
-  for (const h of r.meta.injection)
-    rows.push({
-      segs: [
-        { text: `  ⚠ ${h.where}: `, fg: t.warn },
-        { text: h.text, fg: t.muted },
-      ],
-    });
-  if (r.meta.injection.length) rows.push(blank());
-  rows.push(
-    { segs: [{ text: '  🤖 Written by AI. The diff in Files is the source of truth.', fg: t.muted }] },
-    blank(),
+interface Card {
+  label: string;
+  value: Seg[];
+  detail: string;
+  tone: string;
+}
+
+/** Fact cards side by side, two or four to a line. */
+function cardRows(cards: Card[], width: number, t: Theme): Row[] {
+  const per = width >= 84 ? 4 : 2;
+  const w = Math.floor((Math.min(width, 128) - 4 - (per - 1) * 2) / per);
+  const rows: Row[] = [];
+  for (let i = 0; i < cards.length; i += per) {
+    const line = (content: (c: Card) => Seg[]) =>
+      rows.push({
+        segs: cards
+          .slice(i, i + per)
+          .flatMap((c) => [
+            { text: '  ' },
+            { text: '▌ ', fg: c.tone, bg: t.raised },
+            ...spread(content(c), [], w - 2).map((s) => ({ ...s, bg: t.raised })),
+          ]),
+      });
+    line((c) => [{ text: c.label, fg: t.muted }]);
+    line((c) => c.value);
+    line((c) => [{ text: c.detail, fg: t.muted }]);
+    rows.push(blank());
+  }
+  return rows;
+}
+
+/** The Brief: the facts as cards, what needs care, then the agent's brief. */
+function briefRows(r: Review, width: number, t: Theme): Row[] {
+  const sum = (files: File[], f: (x: File) => number) => files.reduce((n, x) => n + f(x), 0);
+  const add = sum(r.files, (f) => f.additions);
+  const del = sum(r.files, (f) => f.deletions);
+  const lines = sum(
+    r.files.filter((f) => !f.skipped),
+    (f) => f.additions + f.deletions,
   );
-  return [
-    ...rows,
-    ...markdownRows(r.brief, { width: width - 2, theme: t }).map((row) => ({
-      ...row,
-      segs: [{ text: ' ' }, ...row.segs],
-    })),
+  const risk = riskOf(r.brief);
+  const riskTone = risk === 'high' ? t.del : risk === 'medium' ? t.warn : t.add;
+  const suggestions = r.comments.filter((c) => c.source === 'suggestion' && c.status !== 'dismissed');
+  const kinds = Object.entries(Object.groupBy(suggestions, (c) => c.suggestion?.kind ?? 'other'));
+  const skipped = Object.keys(r.meta.skipped).length;
+  const rows = [
+    blank(),
+    ...cardRows(
+      [
+        {
+          label: 'Risk',
+          value: [{ text: risk ? risk.replace(/^./, (c) => c.toUpperCase()) : 'Not rated', bold: true, fg: riskTone }],
+          detail: risk ? 'see Risk below' : '',
+          tone: riskTone,
+        },
+        {
+          label: 'Size',
+          value: [
+            { text: `+${add} `, bold: true, fg: t.add },
+            { text: `−${del}  `, bold: true, fg: t.del },
+            ...diffSquares(add, del, t),
+          ],
+          detail: `${r.files.length} files${skipped ? `, ${skipped} skipped` : ''}`,
+          tone: t.accent,
+        },
+        {
+          label: 'Time',
+          value: [{ text: `≈ ${reviewTime(lines)}`, bold: true }],
+          detail: 'to review',
+          tone: t.accent,
+        },
+        {
+          label: 'Suggestions',
+          value: [{ text: String(suggestions.length), bold: true }],
+          detail: kinds.map(([kind, list]) => `${list?.length} ${kind}`).join(', ') || 'none',
+          tone: kinds.some(([kind]) => kind === 'bug') ? t.del : t.accent,
+        },
+      ],
+      width,
+      t,
+    ),
   ];
+  const note = (label: string, fg: string, bg: string, text: string) => {
+    const head: Seg[] = [{ text: '  ' }, tag(label, fg, bg), { text: ' ' }];
+    const pad = ' '.repeat(widthOf(head));
+    for (const segs of wrap([...head, { text, fg: t.muted }], width - 2, pad)) rows.push({ segs });
+  };
+  const { since, rulesEdited, injection } = r.meta;
+  if (since?.files.length)
+    note(
+      'NEW',
+      t.accentFg,
+      t.accentBg,
+      `${since.files.length} files changed since ${short(since.headSha)}: S in Files`,
+    );
+  if (rulesEdited) note('RULES', t.warn, t.warnBg, 'This change edits REVIEW.md, the rules for reviewing it');
+  for (const h of injection) note('AIMED AT AI?', t.warn, t.warnBg, `${h.where}: ${h.text}`);
+  note('AI', t.accentFg, t.accentBg, 'Written by AI. The diff in Files is the source of truth.');
+  return [...rows, blank(), ...markdownRows(r.brief, { width, theme: t, title: r.meta.title })];
 }
 
 function Brief({
@@ -113,19 +184,33 @@ function Brief({
   width,
   active,
   go,
+  focus,
 }: {
   review: Review;
   height: number;
   width: number;
   active: boolean;
   go: (tab: Tab) => void;
+  focus: () => void;
 }) {
   const { theme } = useTui();
   const rows = useMemo(() => briefRows(review, width, theme), [review, width, theme]);
-  const cur = useCursor(rows.length, height);
+  // Nothing here to put a cursor on: the keys move the page itself.
+  const cur = useCursor(Math.max(1, rows.length - height + 1), 1, height);
   useKeys('brief', { ...cur.motions, enter: () => go('walkthrough') });
   if (!active) return null;
-  return <Pager rows={rows} top={cur.top} cursor={cur.cursor} height={height} width={width} />;
+  return (
+    <Pager
+      rows={rows}
+      top={cur.cursor}
+      cursor={-1}
+      height={height}
+      width={width}
+      scrollbar
+      onWheel={(by) => cur.to(cur.cursor + by)}
+      onPick={focus}
+    />
+  );
 }
 
 interface PaneProps {
@@ -137,35 +222,56 @@ interface PaneProps {
   actions: ReturnType<typeof useActions>;
   ask: (anchor: string) => void;
   openFile: (t: FilesTarget) => void;
+  /** Moves the keys here from the side panel. */
+  focus: () => void;
 }
 
-function Walkthrough({ review, height, width, active, focused, actions, ask, openFile }: PaneProps) {
+type Stop = Review['walkthrough']['stops'][number];
+
+/** The bar above a stop's code: where it is, how far along you are, and the agent's caption. */
+function stopHead(stop: Stop, s: { at: string; done: boolean; width: number }, t: Theme): Row[] {
+  const edge: Seg = { text: '▌ ', fg: s.done ? t.add : t.accent };
+  const range = stop.end === stop.start ? `:${stop.start}` : `:${stop.start}-${stop.end}`;
+  const state = s.done ? tag('✓ READ', t.add, t.addTag) : { text: '○ unread ', fg: t.muted };
+  return [
+    {
+      segs: spread(
+        [edge, ...pathSegs(stop.path, t), { text: range, fg: t.accentFg }],
+        [{ text: `${s.at}  `, fg: t.faint }, state, { text: ' ' }],
+        s.width - 1,
+      ),
+      bg: t.raised,
+      ref: { kind: 'stop', id: stop.id, path: stop.path, start: stop.start, end: stop.end },
+    },
+    ...commentMarkdown(stop.caption, s.width - 4, t).map((row) => ({ segs: [edge, ...row.segs], bg: t.raised })),
+  ];
+}
+
+function Walkthrough({ review, height, width, active, focused, actions, ask, openFile, focus }: PaneProps) {
   const { theme: t, open } = useTui();
   const read = useMemo(() => new Set(review.progress.readStops), [review]);
   const { rows, stopAt } = useMemo(() => {
     const byLine = new Map(review.walkthrough.stops.map((s) => [s.line, s]));
+    const total = review.walkthrough.stops.length;
     const out = markdownRows(review.walkthrough.markdown, {
       width,
       theme: t,
+      title: review.meta.title,
       show: (block) => {
         const stop = byLine.get(block.position?.start.line ?? -1);
         if (!stop) return [];
         const file = review.files.find((f) => f.path === stop.path);
         const side: Side = file?.status === 'deleted' ? 'old' : 'new';
         const done = read.has(stop.id);
-        const head: Row = {
-          segs: [
-            { text: done ? ' ☑ ' : ' ☐ ', fg: done ? t.add : t.faint },
-            { text: `${stop.path}:${stop.start}${stop.end !== stop.start ? `-${stop.end}` : ''}`, fg: t.accentFg },
-            { text: `  ${stop.caption}`, fg: t.muted },
-          ],
-          bg: t.panel,
-          ref: { kind: 'stop', id: stop.id, path: stop.path, start: stop.start, end: stop.end },
-        };
+        const head = stopHead(
+          stop,
+          { at: `${review.walkthrough.stops.indexOf(stop) + 1} of ${total}`, done, width },
+          t,
+        );
         const body = file
-          ? diffRows(file, review.comments, width, t, { start: stop.start, end: stop.end, side })
+          ? diffRows(file, review.comments, width - 1, t, { start: stop.start, end: stop.end, side })
           : [{ segs: [{ text: '  File not in the diff.', fg: t.muted }] }];
-        return [head, ...body];
+        return [...head, ...body];
       },
     });
     const at: (string | undefined)[] = [];
@@ -181,21 +287,17 @@ function Walkthrough({ review, height, width, active, focused, actions, ask, ope
   const sel = useLineSelection(rows, cur.cursor, (p) => review.files.find((f) => f.path === p));
   const stopRows = rows.flatMap((r, i) => (r.ref?.kind === 'stop' ? [i] : []));
   const chapters = rows.flatMap((r, i) => (r.ref?.kind === 'heading' && r.ref.depth <= 3 ? [i] : []));
-  const next = (list: number[], dir: 1 | -1) => {
-    const i = dir === 1 ? list.find((x) => x > cur.cursor) : list.findLast((x) => x < cur.cursor);
-    if (i !== undefined) cur.to(i);
-  };
   const stop = review.walkthrough.stops.find((s) => s.id === stopAt[cur.cursor]);
   const overall = review.comments.find((c) => !c.path && c.author === 'me' && c.status !== 'pushed');
   useKeys('walkthrough', {
     ...cur.motions,
     ...sel.keys,
-    '}': (n) => repeat(n, () => next(stopRows, 1)),
-    '{': (n) => repeat(n, () => next(stopRows, -1)),
-    J: () => next(stopRows, 1),
-    K: () => next(stopRows, -1),
-    '] ]': () => next(chapters, 1),
-    '[ [': () => next(chapters, -1),
+    '}': (n) => cur.next(stopRows, 1, n),
+    '{': (n) => cur.next(stopRows, -1, n),
+    J: (n) => cur.next(stopRows, 1, n),
+    K: (n) => cur.next(stopRows, -1, n),
+    '] ]': (n) => cur.next(chapters, 1, n),
+    '[ [': (n) => cur.next(chapters, -1, n),
     x: () => stop && void actions.act('progress', read.has(stop.id) ? { unread: stop.id } : { read: stop.id }),
     c: () => {
       const target = sel.target();
@@ -231,6 +333,12 @@ function Walkthrough({ review, height, width, active, focused, actions, ask, ope
       width={width}
       focused={focused}
       selected={sel.selected}
+      scrollbar
+      onWheel={cur.scroll}
+      onPick={(row) => {
+        focus();
+        cur.to(row);
+      }}
     />
   );
 }
@@ -241,22 +349,55 @@ type File = Review['files'][number];
 const statusTone = (f: File, t: Theme) => (f.status === 'added' ? t.add : f.status === 'deleted' ? t.del : t.warn);
 
 /** The bar above a file's diff: fold arrow, status, path, size and where you are with it. */
-function fileHeader(f: File, s: { shown: boolean; reviewed: boolean; changed: boolean }, t: Theme): Row {
-  const why = f.skipped === 'review-md' ? 'skipped by REVIEW.md' : 'generated';
+function fileHeader(f: File, s: { shown: boolean; reviewed: boolean; changed: boolean }, width: number, t: Theme): Row {
+  const [fg, tagBg] =
+    f.status === 'added' ? [t.add, t.addTag] : f.status === 'deleted' ? [t.del, t.delTag] : [t.warn, t.warnBg];
   return {
-    segs: [
-      { text: s.shown ? ' ▾ ' : ' ▸ ', fg: t.faint },
-      { text: `${STATUS[f.status] ?? 'M'} `, fg: statusTone(f, t), bold: true },
-      { text: f.oldPath ? `${f.oldPath} → ` : '', fg: t.faint },
-      { text: f.path, bold: true },
-      { text: `  +${f.additions}`, fg: t.add },
-      { text: ` −${f.deletions}`, fg: t.del },
-      { text: s.reviewed ? '  ✓ reviewed' : '', fg: t.add },
-      { text: s.changed ? '  • changed since last review' : '', fg: t.accentFg },
-      { text: f.skipped ? `  (${why})` : '', fg: t.faint },
-    ],
-    bg: t.panel,
+    segs: spread(
+      [
+        { text: s.shown ? '▾ ' : '▸ ', fg: t.accentFg },
+        tag(f.status.toUpperCase(), fg, tagBg),
+        { text: f.oldPath ? ` ${f.oldPath} →` : '', fg: t.faint },
+        { text: ' ' },
+        ...pathSegs(f.path, t),
+      ],
+      [
+        { text: s.changed ? '• changed since last review  ' : '', fg: t.accentFg },
+        { text: f.skipped ? `${f.skipped === 'review-md' ? 'skipped by REVIEW.md' : 'generated'}  ` : '', fg: t.faint },
+        { text: `+${f.additions} `, fg: t.add },
+        { text: `−${f.deletions} `, fg: t.del },
+        ...diffSquares(f.additions, f.deletions, t),
+        { text: s.reviewed ? '  ✓ reviewed ' : ' ', fg: t.add },
+      ],
+      width,
+    ),
+    bg: t.raised,
     ref: { kind: 'file', path: f.path },
+  };
+}
+
+/** A file in the list beside the diff: its name, comments on it, and whether you're done with it. */
+function fileRow(
+  f: File,
+  s: { on: boolean; done: boolean; changed: boolean; notes: number },
+  width: number,
+  t: Theme,
+): Row {
+  const quiet = s.done || f.skipped ? t.faint : t.muted;
+  return {
+    segs: spread(
+      [
+        { text: s.on ? '▌' : ' ', fg: t.accent },
+        { text: `${STATUS[f.status] ?? 'M'} `, fg: statusTone(f, t) },
+        { text: f.path.split('/').pop() ?? f.path, fg: s.on ? t.fg : quiet, bold: s.on },
+      ],
+      [
+        { text: s.notes ? `${s.notes} ` : '', fg: t.accentFg },
+        { text: s.done ? '✓ ' : s.changed ? '• ' : '  ', fg: s.done ? t.add : t.accentFg },
+      ],
+      width,
+    ),
+    bg: s.on ? t.raised : undefined,
   };
 }
 
@@ -269,7 +410,9 @@ function Files({
   actions,
   ask,
   target,
-}: PaneProps & { target: FilesTarget | null }) {
+  setTarget,
+  focus,
+}: PaneProps & { target: FilesTarget | null; setTarget: (t: FilesTarget | null) => void }) {
   const { theme: t, say } = useTui();
   const [folds, setFolds] = useState<Record<string, boolean>>({});
   const [onlySince, setOnlySince] = useState(false);
@@ -279,7 +422,7 @@ function Files({
     const fs = review.files.filter((f) => !onlySince || changed.size === 0 || changed.has(f.path));
     return [...fs.filter((f) => !f.skipped), ...fs.filter((f) => f.skipped)];
   }, [review, onlySince, changed]);
-  const sideW = width >= 120 ? 34 : 0;
+  const sideW = width >= 100 ? 30 : 0;
   const mainW = width - sideW;
   const isOpen = useCallback(
     (p: string, skipped: boolean) => folds[p] ?? (!reviewed.has(p) && !skipped),
@@ -289,8 +432,9 @@ function Files({
     const out: Row[] = [];
     for (const f of ordered) {
       const shown = isOpen(f.path, Boolean(f.skipped));
-      out.push(fileHeader(f, { shown, reviewed: reviewed.has(f.path), changed: changed.has(f.path) }, t));
-      if (shown) out.push(...diffRows(f, review.comments, mainW, t), blank());
+      out.push(fileHeader(f, { shown, reviewed: reviewed.has(f.path), changed: changed.has(f.path) }, mainW - 1, t));
+      if (shown) out.push(...diffRows(f, review.comments, mainW - 1, t));
+      out.push(blank());
     }
     return out;
   }, [ordered, isOpen, reviewed, changed, review, mainW, t]);
@@ -303,22 +447,29 @@ function Files({
     return r?.kind === 'file' ? r.path : undefined;
   };
   const current = fileAt(cur.cursor);
-  const next = (list: number[], dir: 1 | -1) => {
-    const i = dir === 1 ? list.find((x) => x > cur.cursor) : list.findLast((x) => x < cur.cursor);
-    if (i !== undefined) cur.to(i);
-  };
   const hunks = rows.flatMap((r, i) => (r.ref?.kind === 'line' && rows[i - 1]?.ref?.kind !== 'line' ? [i] : []));
+  // Folding moves rows, so the cursor's row number won't do: go to the file's header, or its line if that stays.
+  const fold = (shown?: boolean) => {
+    const f = ordered.find((x) => x.path === current);
+    if (!f || isOpen(f.path, Boolean(f.skipped)) === shown) return;
+    setFolds((x) => ({ ...x, [f.path]: shown ?? !isOpen(f.path, Boolean(f.skipped)) }));
+    setTarget({ path: f.path });
+  };
+  const foldAll = (shown: boolean) => {
+    const here = rows[cur.cursor]?.ref;
+    setFolds(Object.fromEntries(ordered.map((f) => [f.path, shown])));
+    if (current) setTarget(shown && here?.kind === 'line' ? here : { path: current });
+  };
 
-  // Opened on a file or a line (from the walkthrough, a comment or a link): go there, unfolding it.
-  const targetKey = target && `${target.path}:${target.line ?? ''}:${target.side ?? ''}`;
-  // biome-ignore lint/correctness/useExhaustiveDependencies: targetKey is target by value
+  // Go to the target once (a line opened from the walkthrough or a comment, or the file just folded), then drop it:
+  // rows change later too (a new comment, a fold), and that must not pull the cursor back.
+  // biome-ignore lint/correctness/useExhaustiveDependencies: runs until the rows include the target
   useEffect(() => {
     if (!target) return;
     const f = ordered.find((x) => x.path === target.path);
-    if (f && !isOpen(f.path, Boolean(f.skipped))) {
-      setFolds((x) => ({ ...x, [target.path]: true }));
-      return; // runs again once the rows include it
-    }
+    if (!f && onlySince) return setOnlySince(false);
+    if (f && target.line && !isOpen(f.path, Boolean(f.skipped)))
+      return setFolds((x) => ({ ...x, [target.path]: true }));
     const i = rows.findIndex(
       (r) =>
         r.ref?.kind === 'line' &&
@@ -328,29 +479,29 @@ function Files({
     );
     const head = rows.findIndex((r) => r.ref?.kind === 'file' && r.ref.path === target.path);
     if (i >= 0 || head >= 0) cur.to(i >= 0 ? i : head);
-  }, [targetKey, rows.length]);
+    setTarget(null);
+  }, [target, rows]);
 
   useKeys('files', {
     ...cur.motions,
     ...sel.keys,
-    J: (n) => repeat(n, () => next(heads, 1)),
-    K: (n) => repeat(n, () => next(heads, -1)),
-    '] f': () => next(heads, 1),
-    '[ f': () => next(heads, -1),
-    '] c': () => next(hunks, 1),
-    '[ c': () => next(hunks, -1),
-    x: () =>
-      current && void actions.act('progress', reviewed.has(current) ? { unreviewed: current } : { reviewed: current }),
-    'z a': () =>
-      current &&
-      setFolds((x) => ({
-        ...x,
-        [current]: !isOpen(current, Boolean(review.files.find((f) => f.path === current)?.skipped)),
-      })),
-    'z o': () => current && setFolds((x) => ({ ...x, [current]: true })),
-    'z c': () => current && setFolds((x) => ({ ...x, [current]: false })),
-    'z R': () => setFolds(Object.fromEntries(ordered.map((f) => [f.path, true]))),
-    'z M': () => setFolds(Object.fromEntries(ordered.map((f) => [f.path, false]))),
+    J: (n) => cur.next(heads, 1, n),
+    K: (n) => cur.next(heads, -1, n),
+    '] f': (n) => cur.next(heads, 1, n),
+    '[ f': (n) => cur.next(heads, -1, n),
+    '] c': (n) => cur.next(hunks, 1, n),
+    '[ c': (n) => cur.next(hunks, -1, n),
+    x: () => {
+      if (!current) return;
+      setFolds(({ [current]: _, ...rest }) => rest); // marking reviewed folds it, unmarking unfolds it
+      setTarget({ path: current });
+      void actions.act('progress', reviewed.has(current) ? { unreviewed: current } : { reviewed: current });
+    },
+    'z a': () => fold(),
+    'z o': () => fold(true),
+    'z c': () => fold(false),
+    'z R': () => foldAll(true),
+    'z M': () => foldAll(false),
     S: () => (changed.size ? setOnlySince(!onlySince) : say('No files changed since the last review')),
     c: () => {
       const tg = sel.target();
@@ -365,20 +516,19 @@ function Files({
     },
   });
   if (!active) return null;
-  const list: Row[] = ordered.map((f) => ({
-    segs: [
+  const list = ordered.map((f) =>
+    fileRow(
+      f,
       {
-        text: ` ${STATUS[f.status] ?? 'M'} `,
-        fg: f.status === 'added' ? t.add : f.status === 'deleted' ? t.del : t.warn,
+        on: f.path === current,
+        done: reviewed.has(f.path),
+        changed: changed.has(f.path),
+        notes: review.comments.filter((c) => c.path === f.path && !c.replyTo && c.status !== 'dismissed').length,
       },
-      { text: f.path.split('/').pop() ?? f.path, fg: f.path === current ? t.fg : t.muted, bold: f.path === current },
-      {
-        text: reviewed.has(f.path) ? ' ✓' : changed.has(f.path) ? ' •' : '',
-        fg: reviewed.has(f.path) ? t.add : t.accentFg,
-      },
-    ],
-    bg: f.path === current ? t.raised : undefined,
-  }));
+      sideW - 1,
+      t,
+    ),
+  );
   const at = Math.max(
     0,
     ordered.findIndex((f) => f.path === current),
@@ -391,16 +541,28 @@ function Files({
           <RowView
             row={{
               segs: [
+                { text: ' ' },
+                ...bar(reviewed.size, review.files.length, 8, t),
                 {
-                  text: ` ${reviewed.size}/${review.files.length} reviewed${onlySince ? ' · since' : ''}`,
-                  fg: t.faint,
+                  text: ` ${reviewed.size}/${review.files.length} reviewed${onlySince ? ' · new' : ''}`,
+                  fg: t.muted,
                 },
               ],
             }}
             width={sideW - 1}
           />
           <RowView row={{ segs: [] }} width={sideW - 1} />
-          <Pager rows={list} top={listTop} cursor={-1} height={height - 2} width={sideW - 1} />
+          <Pager
+            rows={list}
+            top={listTop}
+            cursor={-1}
+            height={height - 2}
+            width={sideW - 1}
+            onPick={(row) => {
+              focus();
+              setTarget({ path: ordered[row]?.path ?? '' });
+            }}
+          />
         </box>
       )}
       <Pager
@@ -411,6 +573,12 @@ function Files({
         width={mainW}
         focused={focused}
         selected={sel.selected}
+        scrollbar
+        onWheel={cur.scroll}
+        onPick={(row) => {
+          focus();
+          cur.to(row);
+        }}
       />
     </box>
   );
@@ -418,6 +586,40 @@ function Files({
 
 type Filter = 'all' | 'draft' | 'kept' | 'github';
 const FILTERS: Filter[] = ['all', 'draft', 'kept', 'github'];
+
+/** Rows per comment in the panel: who and where, two lines of it, and space between. */
+const COMMENT = 4;
+
+/** A comment in the panel: what and where, then the start of its text. */
+function commentRows(c: Comment, on: boolean, width: number, t: Theme): Row[] {
+  const edge: Seg[] = [{ text: on ? ' ▌ ' : ' │ ', fg: toneOf(c, t) }];
+  const bg = on ? t.raised : undefined;
+  const state = c.outdated ? 'outdated' : c.source === 'github' ? 'GitHub' : c.status;
+  const where = c.path ? `${c.path.split('/').pop()}:${c.line}` : 'Overall';
+  const body = commentMarkdown(c.body, width - 5, t).filter((r) => !r.gap);
+  const line = (n: number): Row => {
+    const segs = body[n]?.segs ?? [];
+    return { segs: segs.length ? [...edge, ...segs, { text: n === 1 && body.length > 2 ? '…' : '' }] : [], bg };
+  };
+  return [
+    {
+      segs: spread(
+        [
+          ...edge,
+          ...kindTag(c, t),
+          { text: where, bold: true },
+          { text: c.suggestion ? '' : `  ${authorName(c)}`, fg: t.muted },
+        ],
+        [{ text: `${state} `, fg: c.status === 'kept' || c.status === 'pushed' ? t.add : t.faint }],
+        width,
+      ),
+      bg,
+    },
+    line(0),
+    line(1),
+    blank(),
+  ];
+}
 
 function CommentsPanel({
   review,
@@ -449,22 +651,9 @@ function CommentsPanel({
           ? c.source === 'github'
           : c.source !== 'github' && (filter === 'draft' ? c.status === 'draft' : c.status === 'kept'))),
   );
-  const cur = useCursor(shown.length, Math.floor((height - 2) / 3));
+  const cur = useCursor(shown.length, Math.floor((height - 2) / COMMENT));
   const c = shown[cur.cursor];
-  const rows: Row[] = shown.flatMap((x) => [
-    {
-      segs: [
-        { text: ` ${x.path ? `${x.path.split('/').pop()}:${x.line}` : 'Overall'}`, fg: t.accentFg },
-        { text: `  ${authorName(x)}`, bold: true },
-        {
-          text: `  ${x.source === 'suggestion' ? (x.suggestion?.kind ?? '') : ''}${x.status === 'draft' ? ' draft' : x.status === 'pushed' ? ' pushed' : ''}${x.outdated ? ' outdated' : ''}`,
-          fg: t.faint,
-        },
-      ],
-    },
-    { segs: [{ text: ` ${x.body.split('\n')[0]}` }] },
-    { segs: [{ text: ` ${x.body.split('\n')[1] ?? ''}`, fg: t.muted }] },
-  ]);
+  const rows = shown.flatMap((x, n) => commentRows(x, focused && n === cur.cursor, width, t));
   const push = async (force = false) => {
     try {
       await api.call('gh push', { review: id, force });
@@ -558,166 +747,36 @@ function CommentsPanel({
       }
     },
   });
-  const head: Row = {
-    segs: FILTERS.flatMap((f) => [
-      {
-        text: ` ${f} `,
-        fg: f === filter ? t.fg : t.faint,
-        bold: f === filter,
-        bg: f === filter ? t.raised : undefined,
-      },
-    ]),
-  };
+  const filters = FILTERS.map((f) => (f === filter ? tag(f, t.accentFg, t.accentBg) : { text: ` ${f} `, fg: t.muted }));
   return (
     <box flexDirection="column">
-      <RowView row={head} width={width} />
       <RowView
-        row={{
-          segs: [
-            {
-              text: ` f filter · y keep · d dismiss · e edit · r reply · ${review.meta.pr ? 'P push · U pull' : 'P export'}`,
-              fg: t.faint,
-            },
-          ],
+        row={{ segs: [{ text: ' ' }, ...filters] }}
+        width={width}
+        onClick={(column) => {
+          let end = 1;
+          const hit = FILTERS.find((_, i) => {
+            end += widthOf(filters.slice(i, i + 1));
+            return column < end;
+          });
+          if (hit) setFilter(hit);
         }}
-        width={width}
       />
-      {rows.length === 0 ? (
-        <RowView row={{ segs: [{ text: ' No comments here yet.', fg: t.muted }] }} width={width} />
-      ) : (
-        <Pager
-          rows={rows}
-          top={cur.top * 3}
-          cursor={-1}
-          height={height - 2}
-          width={width}
-          selected={focused ? [cur.cursor * 3, cur.cursor * 3 + 2] : undefined}
-        />
-      )}
-    </box>
-  );
-}
-
-function AskPanel({
-  review,
-  height,
-  width,
-  anchor,
-  reload,
-}: {
-  review: Review;
-  height: number;
-  width: number;
-  anchor: string | null;
-  reload: () => void;
-}) {
-  const { api, theme: t, open, say } = useTui();
-  const [threadId, setThreadId] = useState<string | undefined>(review.threads.at(-1)?.id);
-  const [pending, setPending] = useState<{ q: string; a: string; tool?: string } | null>(null);
-  const thread = review.threads.find((x) => x.id === threadId);
-  const rows = useMemo(() => {
-    const out: Row[] = [];
-    const messages = [
-      ...(thread?.messages ?? []),
-      ...(pending
-        ? [
-            { role: 'user', text: pending.q },
-            { role: 'assistant', text: pending.a || '…' },
-          ]
-        : []),
-    ];
-    for (const m of messages) {
-      if (m.role === 'user')
-        out.push({ segs: [{ text: ' You: ', fg: t.accentFg, bold: true }, { text: m.text }] }, blank());
-      else
-        out.push(
-          ...markdownRows(m.text, { width: width - 2, theme: t }).map((r) => ({
-            ...r,
-            segs: [{ text: ' ' }, ...r.segs],
-          })),
-          blank(),
-        );
-    }
-    if (pending?.tool) out.push({ segs: [{ text: ` · ${pending.tool}`, fg: t.faint }] });
-    if (out.length === 0)
-      out.push(
-        {
-          segs: [
-            {
-              text: ' Ask your agent about this change. It sees the brief, the walkthrough and the diff,',
-              fg: t.muted,
-            },
-          ],
-        },
-        { segs: [{ text: " and can read code at the reviewed commit. It can't edit anything.", fg: t.muted }] },
-      );
-    return out;
-  }, [thread, pending, width, t]);
-  const cur = useCursor(rows.length, height - 2);
-  // Follow the answer as it streams in.
-  // biome-ignore lint/correctness/useExhaustiveDependencies: scroll when the conversation grows
-  useEffect(() => cur.to(rows.length - 1), [rows.length]);
-  const send = async (q: string) => {
-    setPending({ q, a: '' });
-    try {
-      const r = await withConsent(
-        api,
-        'ask',
-        { review: review.meta.id, question: q, thread: threadId, anchor: anchor ?? undefined },
-        (e) =>
-          setPending(
-            (p) =>
-              p &&
-              (e.type === 'text'
-                ? { ...p, a: p.a + e.text, tool: undefined }
-                : { ...p, tool: e.type === 'tool' ? `${e.name} ${e.detail}` : e.text }),
-          ),
-        () =>
-          new Promise((resolve) =>
-            open({
-              kind: 'confirm',
-              title: 'Send code to your agent?',
-              rows: consentRows(),
-              yes: 'agree',
-              onYes: () => resolve(true),
-            }),
-          ),
-      );
-      setThreadId(r.threadId);
-      reload();
-    } catch (err) {
-      say((err as Error).message, true);
-    } finally {
-      setPending(null);
-    }
-  };
-  const ids = review.threads.map((x) => x.id);
-  const question = () =>
-    !pending &&
-    open({
-      kind: 'input',
-      title: anchor ? `Ask about ${anchor}` : 'Ask about this change',
-      onSubmit: (q) => void send(q),
-    });
-  useKeys('ask', {
-    ...cur.motions,
-    i: question,
-    enter: question,
-    n: () => setThreadId(undefined),
-    ']': () => setThreadId(ids[Math.min(ids.length - 1, ids.indexOf(threadId ?? '') + 1)]),
-    '[': () => setThreadId(ids[Math.max(0, ids.indexOf(threadId ?? '') - 1)]),
-  });
-  const title = thread
-    ? `thread ${ids.indexOf(thread.id) + 1}/${ids.length}: ${thread.messages[0]?.text ?? ''}`
-    : 'new thread';
-  return (
-    <box flexDirection="column">
-      <RowView row={{ segs: [{ text: ` ${title}`, fg: t.muted }] }} width={width} />
-      <RowView
-        row={{ segs: [{ text: ` i ask${anchor ? ` about ${anchor}` : ''} · n new · [ ] threads`, fg: t.faint }] }}
+      <RowView row={{ segs: [] }} width={width} />
+      <Pager
+        rows={rows.length ? rows : [{ segs: [{ text: '  No comments here yet.', fg: t.muted }] }]}
+        top={cur.top * COMMENT}
+        cursor={-1}
+        height={height - 2}
         width={width}
+        onWheel={(by) => cur.to(cur.cursor + Math.sign(by))}
+        onPick={(row) => {
+          const n = Math.floor(row / COMMENT);
+          const hit = shown[n];
+          cur.to(n);
+          if (hit) jump(hit);
+        }}
       />
-      <Pager rows={rows} top={cur.top} cursor={-1} height={height - 2} width={width} />
     </box>
   );
 }
@@ -738,16 +797,20 @@ export function ReviewScreen({
   const [focus, setFocus] = useState<'main' | 'panel'>('main');
   const [target, setTarget] = useState<FilesTarget | null>(null);
   const [anchor, setAnchor] = useState<string | null>(null);
+  const [asking, setAsking] = useState(false);
   const actions = useActions(id, reload);
-  const panelW = panel ? Math.max(36, Math.min(70, Math.floor(width * 0.36))) : 0;
+  const sideW = Math.max(36, Math.min(70, Math.floor(width * 0.36)));
+  const panelW = panel ? sideW : 0;
   const mainW = width - panelW;
-  const bodyH = height - 4;
+  // Title, details, tabs and their line; with room to spare, a blank row above.
+  const roomy = height >= 30;
+  const bodyH = height - (roomy ? 6 : 5);
   const go = (next: Tab) => {
     setTab(next);
     setFocus('main');
   };
   const openFile = (tg: FilesTarget) => {
-    setTarget({ ...tg });
+    setTarget(tg);
     go('files');
   };
   const ask = (where: string) => {
@@ -804,73 +867,116 @@ export function ReviewScreen({
       />
     );
   const { meta } = data;
-  const header: Row[] = [
+  const { commits, total } = meta.aiAssisted;
+  const count = (done: number, all: number) => `${done}/${all}`;
+  const items = [
+    { key: 'brief', label: 'Brief' },
     {
-      segs: [
-        { text: ' ← q  ', fg: t.faint },
-        { text: meta.title, bold: true },
-        { text: meta.pr ? ` #${meta.pr.number}` : '', fg: t.muted },
-        {
-          text: meta.aiAssisted.commits
-            ? `   AI-assisted: ${meta.aiAssisted.commits} of ${meta.aiAssisted.total} commits`
-            : '',
-          fg: t.accentFg,
-        },
-      ],
+      key: 'walkthrough',
+      label: 'Walkthrough',
+      count: count(data.progress.readStops.length, data.walkthrough.stops.length),
     },
-    { segs: [{ text: `      ${meta.headRef} → ${meta.baseRef} · ${short(meta.headSha)}`, fg: t.faint }] },
-    {
-      segs: [
-        { text: ' ' },
-        ...[
-          ['brief', 'Brief', 'gb', ''],
-          ['walkthrough', 'Walkthrough', 'gw', ` ${data.progress.readStops.length}/${data.walkthrough.stops.length}`],
-          ['files', 'Files', 'gf', ` ${data.progress.reviewedFiles.length}/${data.files.length}`],
-        ].flatMap(([key, label, keys, count]) => [
-          { text: ` ${label}`, bold: key === tab, fg: key === tab ? t.fg : t.muted, underline: key === tab },
-          { text: `${count} `, fg: t.faint },
-          { text: `${keys}   `, fg: t.line },
-        ]),
-        ...(panel ? [{ text: `   panel: ${panel}${focus === 'panel' ? ' (focused, C-w w)' : ''}`, fg: t.faint }] : []),
-      ],
-      bg: t.panel,
-    },
+    { key: 'files', label: 'Files', count: count(data.progress.reviewedFiles.length, data.files.length) },
   ];
-  const props = { review: data, height: bodyH, width: mainW, focused: focus === 'main', actions, ask, openFile };
+  const notes = data.comments.filter((c) => !c.replyTo && c.status !== 'dismissed').length;
+  const pickPanel = (key: string) => {
+    setPanel(key as Panel);
+    setFocus('panel');
+  };
+  const props = {
+    review: data,
+    height: bodyH,
+    width: mainW,
+    focused: focus === 'main',
+    actions,
+    ask,
+    openFile,
+    focus: () => setFocus('main'),
+  };
   return (
     <box flexDirection="column" width={width} height={height - 1}>
-      {header.map((row, i) => (
-        // biome-ignore lint/suspicious/noArrayIndexKey: fixed rows
-        <RowView key={i} row={row} width={width} />
-      ))}
-      <box flexDirection="row" height={bodyH}>
+      {roomy && <RowView row={{ segs: [] }} width={width} />}
+      <RowView
+        row={{
+          segs: spread(
+            [
+              { text: '  ' },
+              meta.pr ? tag(`PR #${meta.pr.number}`, t.onAccent, t.accent) : tag('BRANCH', t.onAccent, t.accent),
+              { text: `  ${meta.title}`, bold: true },
+            ],
+            commits ? [tag(`AI-assisted: ${commits} of ${total} commits`, t.accentFg, t.accentBg), { text: '  ' }] : [],
+            width,
+          ),
+        }}
+        width={width}
+      />
+      <RowView
+        row={{
+          segs: [
+            { text: `  ${meta.headRef}`, fg: t.accentFg },
+            { text: ' → ', fg: t.faint },
+            { text: meta.baseRef, fg: t.muted },
+            { text: `  ${short(meta.headSha)}`, fg: t.faint },
+          ],
+        }}
+        width={width}
+      />
+      <box flexDirection="row" height={2}>
         <box width={mainW} flexDirection="column">
-          <Brief review={data} height={bodyH} width={mainW} active={tab === 'brief'} go={go} />
-          <Walkthrough {...props} active={tab === 'walkthrough'} />
-          <Files {...props} active={tab === 'files'} target={target} />
+          <Tabs items={items} current={tab} width={mainW} onPick={(k) => go(k as Tab)} />
         </box>
         {panel && (
-          <box
-            width={panelW}
-            flexDirection="column"
-            border={['left']}
-            borderColor={focus === 'panel' ? t.accent : t.line}
-          >
-            {panel === 'comments' ? (
-              <CommentsPanel
-                review={data}
-                height={bodyH}
-                width={panelW - 1}
-                focused={focus === 'panel'}
-                actions={actions}
-                reload={reload}
-                jump={jump}
-              />
-            ) : (
-              <AskPanel review={data} height={bodyH} width={panelW - 1} anchor={anchor} reload={reload} />
-            )}
+          <box width={panelW} flexDirection="column">
+            <Tabs
+              items={[
+                { key: 'comments', label: 'Comments', count: String(notes) },
+                { key: 'ask', label: 'Ask', count: asking ? '●' : undefined },
+              ]}
+              current={panel}
+              width={panelW}
+              onPick={pickPanel}
+            />
           </box>
         )}
+      </box>
+      <box flexDirection="row" height={bodyH}>
+        <box width={mainW} flexDirection="column">
+          <Brief review={data} height={bodyH} width={mainW} active={tab === 'brief'} go={go} focus={props.focus} />
+          <Walkthrough {...props} active={tab === 'walkthrough'} />
+          <Files {...props} active={tab === 'files'} target={target} setTarget={setTarget} />
+        </box>
+        <box
+          visible={panel !== null}
+          width={panelW}
+          flexDirection="column"
+          border={['left']}
+          borderColor={focus === 'panel' ? t.accent : t.line}
+        >
+          {panel === 'comments' && (
+            <CommentsPanel
+              review={data}
+              height={bodyH}
+              width={panelW - 1}
+              focused={focus === 'panel'}
+              actions={actions}
+              reload={reload}
+              jump={jump}
+            />
+          )}
+          <AskPanel
+            review={data}
+            height={bodyH}
+            width={sideW - 1}
+            active={panel === 'ask'}
+            focused={focus === 'panel'}
+            focus={() => setFocus('panel')}
+            anchor={anchor}
+            clearAnchor={() => setAnchor(null)}
+            reload={reload}
+            openFile={openFile}
+            onBusy={setAsking}
+          />
+        </box>
       </box>
     </box>
   );

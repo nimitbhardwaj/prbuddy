@@ -65,6 +65,7 @@ export function acpAgent(cfg: { command: string; args: string[] }): Agent {
           stdin: 'pipe',
           stdout: 'pipe',
           stderr: 'inherit',
+          signal: run.abort?.signal,
         });
       } catch {
         throw new PrbuddyError('external', `${cfg.command} is not installed or not on PATH`);

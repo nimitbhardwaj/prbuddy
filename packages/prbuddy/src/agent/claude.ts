@@ -22,6 +22,7 @@ export const claudeAgent: Agent = {
       prompt: run.prompt,
       options: {
         cwd: run.root,
+        abortController: run.abort,
         env: run.env,
         pathToClaudeCodeExecutable: claudeExecutable(),
         ...(run.sessionId ? { resume: run.sessionId } : {}),

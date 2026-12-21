@@ -22,12 +22,15 @@ export function localApi(ctx: Context): TuiApi {
 
 /** Runs the review TUI until the user quits. */
 export async function startTui(ctx: Context): Promise<void> {
+  // Quitting stops a running agent (else the shell waits for it), but lets a comment that is being saved finish.
+  const abort = new AbortController();
   const renderer = await createCliRenderer({ exitOnCtrlC: false });
   await new Promise<void>((resolve) => {
     const quit = () => {
       renderer.destroy();
+      abort.abort();
       resolve();
     };
-    createRoot(renderer).render(<App api={localApi(ctx)} quit={quit} />);
+    createRoot(renderer).render(<App api={localApi({ ...ctx, abort })} quit={quit} />);
   });
 }

@@ -18,6 +18,7 @@ export async function generate(input: {
   args: TargetArgs;
   id: string;
   emit: (e: StreamEvent) => void;
+  abort?: AbortController;
 }): Promise<{ id: string; saved: boolean; text: string }> {
   const agent = await getAgent(input.config);
   const started = new Date().toISOString();
@@ -34,6 +35,7 @@ The \`prbuddy\` command is on PATH. You may only write files under .prbuddy/revi
     mode: 'generate',
     env: await agentEnv(input.root),
     emit: input.emit,
+    abort: input.abort,
     prompt,
   });
   const meta = await loadMeta(input.root, input.id).catch(() => null);

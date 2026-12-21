@@ -45,7 +45,7 @@ you ──> prbuddy web ──> Reviews · Brief · Walkthrough · Files · Ask
 ### 3.1 Pull requests (`gh`)
 
 - Metadata: `gh pr view <n> --json number,title,body,url,author,state,isDraft,baseRefName,headRefName,headRefOid,reviewRequests,labels`.
-- Commits: `git fetch --no-tags origin refs/pull/<n>/head:refs/prbuddy/pr/<n>` and `git fetch --no-tags origin <baseRefName>`. Works for PRs from forks. Nothing is checked out.
+- Commits: `git fetch --no-tags origin refs/pull/<n>/head:refs/prbuddy/pr/<n>` and `git fetch --no-tags origin <baseRefName>`. Works for PRs from forks. Nothing is checked out. `origin` here stands for the remote whose URL is the PR's repo: when you cloned your fork, that's `upstream`. If none matches and `origin` doesn't have the PR's commit, it's an error that says which remote to add.
 - If the fetched head SHA differs from `headRefOid` (pushed in between), fetch once more, then warn.
 - Works with GitHub Enterprise when `gh` is signed in to that host. No `gh`, or not signed in → PR targets are hidden with a one-line hint (`gh auth login`); branches still work.
 - A local branch that has an open PR is linked to it automatically (for comment sync), but its commits come from the local ref.
@@ -53,7 +53,7 @@ you ──> prbuddy web ──> Reviews · Brief · Walkthrough · Files · Ask
 ### 3.2 The change
 
 - Base: the PR's base branch; for branches `--base <ref>`, else `origin/HEAD`, else `main`, else `master`; none → error asking for `--base`.
-- Range: `merge-base(base, head)..head`. Diff: `git diff --no-color --find-renames <mergeBase> <headSha>`.
+- Range: `merge-base(base, head)..head`. Diff: `git diff --no-color --find-renames <mergeBase> <headSha>`, with every option that shapes a patch (prefixes, context, textconv, external tools) set explicitly, so nobody's git config changes what's reviewed.
 - Refs are resolved to SHAs first; git is called with argument arrays, never a shell string.
 - Line numbers: new-file numbers for added/context lines; old-file numbers for removed lines, shown as `[n]`. Comments carry `side: 'new' | 'old'`.
 
@@ -232,7 +232,7 @@ No config: `claude` if Claude Code is signed in, else `claude-cli` if `claude` i
 
 - `prbuddy ask "<question>" [<target>] [--thread <id>] [--anchor path:line] [--json] [--stream]`.
 - prbuddy starts an agent session in the repo and sends: the brief, the walkthrough, the diff of non-skipped files, the anchor ("the reviewer is looking at path:line"), and the question.
-- **Read-only, enforced by prbuddy, not by the prompt**: with the Agent SDK, its permission callback allows reading files inside the repo and running `prbuddy show|diff|grep`, and denies reads elsewhere on disk, edits, any other command and network tools. Ask sets `PRBUDDY_HEAD` to the saved review's head, so `prbuddy show|grep` read that commit even after the branch moves. `claude-cli` gets the same as an allowed-tools list; `acp` gets it through ACP permission requests. The agent is told to read code at the reviewed commit through `prbuddy show`, not from the working tree.
+- **Read-only, enforced by prbuddy, not by the prompt**: with the Agent SDK, its permission callback allows reading files inside the repo and running `prbuddy show|diff|grep`, and denies reads elsewhere on disk, edits, any other command and network tools. A command is one line with no shell syntax outside `'…'`, so `prbuddy grep 'a|b'` runs and chaining doesn't. Ask sets `PRBUDDY_HEAD` to the saved review's head, so `prbuddy show|grep` read that commit even after the branch moves. `claude-cli` gets the same as an allowed-tools list; `acp` gets it through ACP permission requests. The agent is told to read code at the reviewed commit through `prbuddy show`, not from the working tree.
 - One thread = one agent session, resumed by session id. The transcript is also saved per review (`ask/<thread>.json`), so every face shows the same history, and it's replayed if a session can't be resumed.
 - `--stream --json` prints newline-delimited JSON events (`text`, `tool`, `done`, `error`). The web server relays them as SSE; a TUI or editor plugin reads the same stream.
 - First use in a repo: a one-time notice that code is sent to your agent's model provider; consent stored in `.prbuddy/consent`.
@@ -275,7 +275,7 @@ Line comments must sit on changed lines (same rule as 4.4). One **overall commen
 
 ### 8.2 GitHub sync (PR targets, or a branch linked to a PR)
 
-- **Pull**: on open and on **Refresh**, fetch review comments (`gh api repos/{o}/{r}/pulls/{n}/comments --paginate`) and store them as `source: 'github'`. Shown inline with avatar, login and a GitHub badge; you can reply.
+- **Pull**: on open and on **Refresh**, fetch review comments (`gh api repos/{o}/{r}/pulls/{n}/comments --paginate`) and store them as `source: 'github'`. Shown inline with avatar, login and a GitHub badge; you can reply. A comment you pushed from here turns into its GitHub copy (matched by file and text), keeping its replies.
 - **Push**: post kept local comments and replies as **one pending review** (`gh api .../pulls/{n}/reviews`), which you then submit on GitHub, or submit directly as **Comment** from prbuddy. Confirmation dialog lists exactly what will be posted. Never approves or requests changes (that stays on GitHub).
 - If the PR head moved since the review was generated, push is blocked until you regenerate or confirm; comments could land on the wrong lines.
 - Outdated comments are never pushed (GitHub rejects a whole review if one line isn't in the diff); the dialog says how many stay behind.
@@ -304,7 +304,7 @@ Line comments must sit on changed lines (same rule as 4.4). One **overall commen
 
 - Branch slug: lowercase, runs outside `[a-z0-9._-]` → `-`, trimmed. Slugs are lossy (`feat/x`, `feat-x`): when a saved review of another branch owns the id, the branch gets `branch-<slug>-<6 hex of sha256(name)>`.
 - Writes go to a temp file then `rename`; one lock file per review (`proper-lockfile`), as the server and a CLI may write at once.
-- Regenerating after new commits replaces brief, walkthrough, suggestions and diff, and keeps your comments: from `git diff -U0 <old head> <new head>`, each new-side comment moves with its lines; one whose lines changed, or left the diff, becomes `outdated` for good (as on GitHub). Read and reviewed marks are dropped for files changed since (you haven't seen those lines), and `meta.since` records the old head and those files, so Brief and Files can show what changed since your last review.
+- Regenerating after new commits replaces brief, walkthrough, suggestions and diff, and keeps your comments (and any draft suggestion you replied to): from `git diff -U0 <old head> <new head>`, each new-side comment moves with its lines; one whose lines changed, or left the diff, becomes `outdated` for good (as on GitHub). Read and reviewed marks are dropped for files changed since (you haven't seen those lines), and `meta.since` records the old head and those files, so Brief and Files can show what changed since your last review.
 
 ## 10. CLI
 
@@ -355,9 +355,9 @@ The server runs commands in-process (it's the same binary), not by spawning a CL
 | Keyboard            | tinykeys                                                                                      |
 | Toasts              | sonner                                                                                        |
 
-`prbuddy web` starts a Hono server on Bun, serving the built UI and the command API from 10.1. `/api/ask` and `/api/generate` stream SSE. Security: binds `127.0.0.1`; random token per start, in the opened URL and required on every `/api/*` call; requests whose `Host` isn't `127.0.0.1:<port>` or `localhost:<port>` are rejected (blocks DNS rebinding); bodies validated with zod.
+`prbuddy web` starts a Hono server on Bun, serving the built UI and the command API from 10.1. `/api/ask` and `/api/generate` stream SSE. Security: binds `127.0.0.1`; random token per start, in the opened URL and required on every `/api/*` call; requests whose `Host` isn't `127.0.0.1:<port>` or `localhost:<port>` are rejected (blocks DNS rebinding); bodies validated with zod. A `Content-Security-Policy` lets the page load only from this server (plus GitHub images), so Markdown written by an agent that read a hostile change can't send code out through an image URL.
 
-`prbuddy tui` is the same UI in the terminal (OpenTUI + React): Home, then a review with Brief, Walkthrough and Files, and a side panel for Comments or Ask. Every screen is a list of rows drawn only where visible, with vim keys: `j k`, counts, `gg G`, `C-d C-u`; `gb gw gf` for tabs; `J K` between stops or files; `]c [c` between changes; `V` to select lines, `c` to comment, `a` to ask, `x` to mark read or reviewed; `space c` / `space a` for the panel; `?` lists them all. It calls the commands in process, so there is no server or token.
+`prbuddy tui` is the same UI in the terminal (OpenTUI + React): Home, then a review with Brief, Walkthrough and Files, and a side panel for Comments or Ask. Every screen is a list of rows drawn only where visible, with vim keys: `j k`, counts, `gg G`, `C-d C-u`; `gb gw gf` for tabs; `J K` between stops or files; `]c [c` between changes; `V` to select lines, `c` to comment, `a` to ask, `x` to mark read or reviewed; `space c` / `space a` for the panel; `?` lists them all. It calls the commands in process, so there is no server or token. Markdown is drawn, never shown as source: headings, tables, task lists, quotes and highlighted code. Diffs are highlighted too, one hunk at a time as it comes on screen. The bottom bar shows the keys that matter where you are; tabs, rows and the wheel also take the mouse. **Ask** is a chat with its own question box: starter questions when it's empty, the agent's steps while it works, and the `path:line` refs of an answer as rows that open in Files (`o`). It keeps going while you look at Comments. Home stays open underneath a review, so a running Generate keeps going; quitting stops it, after asking.
 
 ### 11.2 Look and feel
 
@@ -457,7 +457,7 @@ prbuddy/
 
 - **Re-review mode**: after the author pushes, show only what changed since your last review (diff of old head → new head), with the walkthrough updated for those changes.
 - GitHub `suggestion` blocks in comments.
-- TUI and Neovim plugin using `--json` and the ask stream.
+- Neovim plugin using `--json` and the ask stream.
 - VS Code extension (webview reusing the web UI, or the native comments API).
 - GitLab / Bitbucket targets.
 - Post the Brief as a PR comment so other reviewers benefit.
