@@ -1,10 +1,13 @@
-import { afterEach, describe, expect, test } from 'bun:test';
+import { afterEach, describe, expect, mock, test } from 'bun:test';
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
 import { createMemoryHistory, RouterProvider } from '@tanstack/react-router';
-import { act, cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react';
+import { act, cleanup, fireEvent, render, renderHook, screen, waitFor } from '@testing-library/react';
+import { mockAllIsIntersecting, setupIntersectionMocking } from 'react-intersection-observer/test-utils';
 import { createAppRouter } from '~/router';
+import { useTheme, useUi } from '~/store';
 import { fakeApi } from '~/test-data';
 
+setupIntersectionMocking(mock as never);
 afterEach(cleanup);
 
 function open(path: string) {
@@ -50,6 +53,23 @@ describe('walkthrough', () => {
       expect(calls.find((c) => c.name === 'progress')?.body).toEqual({ read: 'src/b.ts:1-2', review: 'branch-feat-x' }),
     );
   });
+
+  test("a stop's diff loads only once it scrolls near the viewport", async () => {
+    open('/r/branch-feat-x/walkthrough');
+    await screen.findByText('Cap.');
+    const card = document.querySelector('[data-stop]');
+    expect(card?.querySelector('[data-line-new-num]')).toBeNull();
+    act(() => mockAllIsIntersecting(true));
+    await waitFor(() => expect(card?.querySelector('[data-line-new-num="1"]')).toBeTruthy());
+  });
+
+  test('a stop card is not rebuilt when unrelated UI state changes', async () => {
+    open('/r/branch-feat-x/walkthrough');
+    await screen.findByText('Cap.');
+    const card = document.querySelector('[data-stop]');
+    act(() => useUi.setState({ panelTab: useUi.getState().panelTab === 'ask' ? 'comments' : 'ask' }));
+    expect(card?.isConnected).toBe(true);
+  });
 });
 
 describe('files', () => {
@@ -58,6 +78,30 @@ describe('files', () => {
     fireEvent.click(await screen.findByRole('button', { name: /Keep/ }));
     await waitFor(() =>
       expect(calls.find((c) => c.name === 'comment keep')?.body).toEqual({ id: 's1', review: 'branch-feat-x' }),
+    );
+  });
+
+  test('dragging down the line numbers comments on the range', async () => {
+    const { calls } = open('/r/branch-feat-x/files');
+    await screen.findByRole('button', { name: /Keep/ });
+    const num = (n: number) => document.querySelector(`[data-line-new-num="${n}"]`) as Element;
+    fireEvent.mouseDown(num(1));
+    fireEvent.mouseOver(num(2));
+    fireEvent.mouseUp(document);
+    const plus = num(2).closest('tr')?.querySelector('.diff-add-widget') as Element;
+    fireEvent.mouseDown(plus);
+    expect(await screen.findByText('Lines 1-2')).toBeTruthy();
+    fireEvent.change(screen.getByPlaceholderText('Leave a comment'), { target: { value: 'Both lines' } });
+    fireEvent.click(screen.getByRole('button', { name: 'Comment' }));
+    await waitFor(() =>
+      expect(calls.find((c) => c.name === 'comment add')?.body).toEqual({
+        body: 'Both lines',
+        path: 'src/b.ts',
+        line: 1,
+        endLine: 2,
+        side: 'new',
+        review: 'branch-feat-x',
+      }),
     );
   });
 
@@ -76,4 +120,29 @@ describe('home', () => {
     fireEvent.mouseDown(screen.getByRole('tab', { name: /Open PRs/ }));
     expect(await screen.findByText(/gh auth login/)).toBeTruthy();
   });
+});
+
+describe('theme', () => {
+  const setSystem = (scheme: 'dark' | 'light') => {
+    window.matchMedia = ((q: string) => ({
+      matches: q.includes(scheme),
+      addEventListener() {},
+      removeEventListener() {},
+    })) as never;
+  };
+
+  for (const scheme of ['dark', 'light'] as const) {
+    test(`follows the system (${scheme}), and toggling back returns to system`, async () => {
+      setSystem(scheme);
+      useUi.setState({ theme: 'system' });
+      open('/');
+      await screen.findByRole('heading', { name: 'Reviews' });
+      expect(document.documentElement.classList.contains('dark')).toBe(scheme === 'dark');
+      const { result } = renderHook(() => useTheme());
+      act(() => result.current.toggle());
+      expect(useUi.getState().theme).toBe(scheme === 'dark' ? 'light' : 'dark');
+      act(() => result.current.toggle());
+      expect(useUi.getState().theme).toBe('system');
+    });
+  }
 });

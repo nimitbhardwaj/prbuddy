@@ -18,10 +18,10 @@ import { FilesPage } from '~/pages/files';
 import { HomePage } from '~/pages/home';
 import { ReviewLayout } from '~/pages/review-layout';
 import { WalkthroughPage } from '~/pages/walkthrough';
-import { useUi } from '~/store';
+import { useTheme, useUi } from '~/store';
 
 function Root() {
-  const theme = useUi((s) => s.theme);
+  const { theme } = useTheme();
   const set = useUi((s) => s.set);
   useEffect(() => {
     document.documentElement.classList.toggle('dark', theme === 'dark');
@@ -92,7 +92,12 @@ const walkthroughRoute = createRoute({
   },
 });
 
-const filesSearch = z.object({ path: z.string().optional(), line: z.coerce.number().optional() });
+const filesSearch = z.object({
+  path: z.string().optional(),
+  line: z.coerce.number().optional(),
+  end: z.coerce.number().optional(),
+  side: z.enum(['new', 'old']).optional(),
+});
 
 const filesRoute = createRoute({
   getParentRoute: () => reviewRoute,
@@ -101,7 +106,7 @@ const filesRoute = createRoute({
   component: function Files() {
     const { id } = filesRoute.useParams();
     const search = filesRoute.useSearch();
-    return <FilesPage id={id} path={search.path} line={search.line} />;
+    return <FilesPage id={id} path={search.path} line={search.line} end={search.end} side={search.side} />;
   },
 });
 

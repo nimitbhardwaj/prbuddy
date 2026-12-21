@@ -11,16 +11,19 @@ import {
   Square,
   StretchHorizontal,
 } from 'lucide-react';
-import { useEffect, useMemo, useRef, useState } from 'react';
+import { createContext, memo, useContext, useEffect, useMemo, useState } from 'react';
+import { useInView } from 'react-intersection-observer';
+import type { Components } from 'react-markdown';
 import { toast } from 'sonner';
 import { tinykeys } from 'tinykeys';
+import { useShallow } from 'zustand/react/shallow';
 import { AiBanner } from '~/components/ai-banner';
 import { Composer } from '~/components/comments';
 import { Dialog } from '~/components/dialog';
 import { FileDiff } from '~/components/file-diff';
 import { Doc, lineOf } from '~/components/markdown';
 import { Button, cx } from '~/components/ui';
-import type { ReviewData } from '~/lib';
+import type { Comment, ReviewData, ReviewFile } from '~/lib';
 import { useReview, useReviewAction } from '~/queries';
 import { isTyping } from '~/router';
 import { useUi } from '~/store';
@@ -95,25 +98,28 @@ function Contents({ outline, read, active }: { outline: Outline; read: Set<strin
   );
 }
 
-function StopCard({
-  stop,
-  review,
-  read,
-  current,
-}: {
+interface StopProps {
   stop: Stop;
-  review: ReviewData;
+  file?: ReviewFile;
+  comments: Comment[];
+  reviewId: string;
   read: boolean;
   current: boolean;
-}) {
-  const id = review.meta.id;
-  const mark = useReviewAction('progress', id);
+  /** The scrolling element: diffs load as they come within 800px of it. */
+  root: HTMLElement | null;
+}
+
+/** One `show` stop. Memoised: it re-renders only when its own props change, not on every page update. */
+const StopCard = memo(function StopCard({ stop, file, comments, reviewId, read, current, root }: StopProps) {
+  const mark = useReviewAction('progress', reviewId);
   const askAbout = useUi((s) => s.ask);
-  const file = review.files.find((f) => f.path === stop.path);
   const side = file?.status === 'deleted' ? 'old' : 'new';
   const range = useMemo(() => ({ start: stop.start, end: stop.end, side }) as const, [stop.start, stop.end, side]);
+  // Parsing and highlighting a diff is the expensive part: only do it for stops near the viewport.
+  const { ref, inView } = useInView({ root, rootMargin: '800px 0px', triggerOnce: true });
   return (
     <div
+      ref={ref}
       id={`stop-${stop.id}`}
       data-stop={stop.id}
       className={cx(
@@ -141,7 +147,7 @@ function StopCard({
           <Button size="sm" variant="ghost" onClick={() => askAbout(`${stop.path}:${stop.start}-${stop.end}`)}>
             <MessageSquarePlus size={12} /> Ask
           </Button>
-          <Link to="/r/$id/files" params={{ id }} search={{ path: stop.path, line: stop.start }}>
+          <Link to="/r/$id/files" params={{ id: reviewId }} search={{ path: stop.path, line: stop.start }}>
             <Button size="sm" variant="ghost">
               <ExternalLink size={12} /> Files
             </Button>
@@ -149,14 +155,17 @@ function StopCard({
         </span>
       </div>
       {stop.caption && <p className="border-b border-line px-3 py-2 text-muted">{stop.caption}</p>}
-      {file ? (
-        <FileDiff file={file} comments={review.comments} reviewId={id} range={range} mode="unified" />
-      ) : (
+      {!file ? (
         <p className="p-3 text-muted">File not in the diff.</p>
+      ) : inView ? (
+        <FileDiff file={file} comments={comments} reviewId={reviewId} range={range} mode="unified" />
+      ) : (
+        // Roughly the diff's height (lines + 3 of context each side), so scrolling doesn't jump when it loads.
+        <div style={{ height: (stop.end - stop.start + 7) * 20 }} />
       )}
     </div>
   );
-}
+});
 
 function useActiveHeading(outline: Outline, root: HTMLElement | null): string | null {
   const [active, setActive] = useState<string | null>(outline[0]?.id ?? null);
@@ -180,18 +189,81 @@ function useActiveHeading(outline: Outline, root: HTMLElement | null): string | 
   return active;
 }
 
+/** What the Markdown overrides below need from the page. */
+interface DocState {
+  review: ReviewData;
+  /** Source line of a heading → its outline id. */
+  ids: Map<number, string>;
+  /** Source line of a `show` fence → its stop. */
+  byLine: Map<number, Stop>;
+  read: Set<string>;
+  currentId?: string;
+  root: HTMLElement | null;
+}
+
+const DocContext = createContext<DocState | null>(null);
+
+function useDocState(): DocState {
+  const state = useContext(DocContext);
+  if (!state) throw new Error('walkthrough Markdown rendered outside DocContext');
+  return state;
+}
+
+function heading(Tag: 'h2' | 'h3' | 'h4') {
+  return function H({ node, children }: { node?: unknown; children?: React.ReactNode }) {
+    return <Tag id={useDocState().ids.get(lineOf(node))}>{children}</Tag>;
+  };
+}
+
+/**
+ * react-markdown overrides, defined once at module level: a component created during render is a new type
+ * every render, and React would remount (re-parse, re-highlight) every stop each time.
+ */
+const components: Components = {
+  h2: heading('h2'),
+  h3: heading('h3'),
+  h4: heading('h4'),
+  pre: function Pre({ node, children }) {
+    const { review, byLine, read, currentId, root } = useDocState();
+    const stop = byLine.get(lineOf(node));
+    if (!stop) return <pre>{children}</pre>;
+    return (
+      <StopCard
+        stop={stop}
+        file={review.files.find((f) => f.path === stop.path)}
+        comments={review.comments}
+        reviewId={review.meta.id}
+        read={read.has(stop.id)}
+        current={currentId === stop.id}
+        root={root}
+      />
+    );
+  },
+};
+
 export function WalkthroughPage({ id }: { id: string }) {
   const { data } = useReview(id);
-  const { wide, focus, set, ask } = useUi();
-  const scroller = useRef<HTMLDivElement>(null);
+  const { wide, focus, set, ask } = useUi(
+    useShallow((s) => ({ wide: s.wide, focus: s.focus, set: s.set, ask: s.ask })),
+  );
+  // State, not a ref: the observers need to re-run once the scroller exists.
+  const [root, setRoot] = useState<HTMLDivElement | null>(null);
   const [current, setCurrent] = useState(0);
   const [overallOpen, setOverallOpen] = useState(false);
   const mark = useReviewAction('progress', id);
   const addComment = useReviewAction('comment add', id);
   const outline = data?.walkthrough.outline ?? [];
-  const active = useActiveHeading(outline, scroller.current);
+  const active = useActiveHeading(outline, root);
   const stops = data?.walkthrough.stops ?? [];
-  const read = new Set(data?.progress.readStops ?? []);
+  const readStops = data?.progress.readStops;
+  const read = useMemo(() => new Set(readStops ?? []), [readStops]);
+  const ids = useMemo(() => new Map(outline.map((h) => [h.line, h.id])), [outline]);
+  const byLine = useMemo(() => new Map(stops.map((s) => [s.line, s])), [stops]);
+  const currentId = stops[current]?.id;
+  const docState = useMemo(
+    () => (data ? { review: data, ids, byLine, read, currentId, root } : null),
+    [data, ids, byLine, read, currentId, root],
+  );
 
   useEffect(() => {
     const go = (i: number) => {
@@ -218,14 +290,8 @@ export function WalkthroughPage({ id }: { id: string }) {
     });
   });
 
-  if (!data) return null;
+  if (!data || !docState) return null;
   const overall = data.comments.find((c) => !c.path && c.author === 'me' && c.status !== 'pushed');
-  const ids = new Map(outline.map((h) => [h.line, h.id]));
-  const byLine = new Map(stops.map((s) => [s.line, s]));
-  const heading = (Tag: 'h2' | 'h3' | 'h4') =>
-    function H({ node, children }: { node?: unknown; children?: React.ReactNode }) {
-      return <Tag id={ids.get(lineOf(node))}>{children}</Tag>;
-    };
 
   return (
     <div className="flex h-full">
@@ -234,7 +300,7 @@ export function WalkthroughPage({ id }: { id: string }) {
           <Contents outline={outline} read={read} active={active} />
         </aside>
       )}
-      <div ref={scroller} className="min-w-0 flex-1 overflow-y-auto">
+      <div ref={setRoot} className="min-w-0 flex-1 overflow-y-auto">
         <div className="sticky top-0 z-10 flex items-center gap-1 border-b border-line bg-bg/85 px-6 py-2 backdrop-blur">
           <Button size="sm" variant={wide ? 'outline' : 'ghost'} onClick={() => set({ wide: !wide })}>
             <StretchHorizontal size={13} /> Wide
@@ -260,28 +326,14 @@ export function WalkthroughPage({ id }: { id: string }) {
         </div>
         <div className={cx('mx-auto px-8 py-8', wide ? 'max-w-[1200px] [&_.prose-doc]:max-w-none' : 'max-w-[86ch]')}>
           <AiBanner />
-          <Doc
-            markdown={data.walkthrough.markdown}
-            reviewId={id}
-            className={wide ? '!max-w-none' : undefined}
-            components={{
-              h2: heading('h2'),
-              h3: heading('h3'),
-              h4: heading('h4'),
-              pre: ({ node, children }) => {
-                const stop = byLine.get(lineOf(node));
-                if (!stop) return <pre>{children}</pre>;
-                return (
-                  <StopCard
-                    stop={stop}
-                    review={data}
-                    read={read.has(stop.id)}
-                    current={stops[current]?.id === stop.id}
-                  />
-                );
-              },
-            }}
-          />
+          <DocContext.Provider value={docState}>
+            <Doc
+              markdown={data.walkthrough.markdown}
+              reviewId={id}
+              className={wide ? '!max-w-none' : undefined}
+              components={components}
+            />
+          </DocContext.Provider>
         </div>
       </div>
       <Dialog open={overallOpen} onOpenChange={setOverallOpen} title="Overall comment">

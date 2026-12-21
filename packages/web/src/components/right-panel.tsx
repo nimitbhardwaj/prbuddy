@@ -1,11 +1,12 @@
 import * as Tabs from '@radix-ui/react-tabs';
 import { useQueryClient } from '@tanstack/react-query';
-import { useNavigate } from '@tanstack/react-router';
+import { useNavigate, useRouterState } from '@tanstack/react-router';
 import { GitPullRequest, Loader2, MapPin, MessageSquare, Plus, Send, Upload, X } from 'lucide-react';
 import { useEffect, useRef, useState } from 'react';
 import Markdown from 'react-markdown';
 import remarkGfm from 'remark-gfm';
 import { toast } from 'sonner';
+import { useShallow } from 'zustand/react/shallow';
 import { ApiError, call, type Result, stream } from '~/api';
 import { useConsent } from '~/components/agent-run';
 import { ConsentDialog } from '~/components/consent-dialog';
@@ -18,7 +19,7 @@ import { useUi } from '~/store';
 
 function AskTab({ review }: { review: ReviewData }) {
   const id = review.meta.id;
-  const { anchor, threads, set } = useUi();
+  const { anchor, threads, set } = useUi(useShallow((s) => ({ anchor: s.anchor, threads: s.threads, set: s.set })));
   const threadId = threads[id];
   const thread = review.threads.find((t) => t.id === threadId);
   const [question, setQuestion] = useState('');
@@ -292,6 +293,20 @@ function CommentsTab({ review }: { review: ReviewData }) {
       (filter === 'github'
         ? c.source === 'github'
         : c.source !== 'github' && (filter === 'draft' ? c.status === 'draft' : c.status === 'kept')));
+  const onWalkthrough = useRouterState({ select: (s) => s.location.pathname.endsWith('/walkthrough') });
+  /** On the walkthrough, scroll to the stop that shows the comment (no page change); else open it in Files. */
+  const openComment = (c: Comment) => {
+    if (!c.path || !c.line) return;
+    const line = c.line;
+    const stop = review.walkthrough.stops.find((s) => s.path === c.path && s.start <= line && line <= s.end);
+    const card = onWalkthrough && stop && document.querySelector(`[data-stop="${CSS.escape(stop.id)}"]`);
+    if (card) return card.scrollIntoView({ behavior: 'smooth', block: 'start' });
+    void navigate({
+      to: '/r/$id/files',
+      params: { id },
+      search: { path: c.path, line, end: c.endLine, side: c.side },
+    });
+  };
   const shown = review.comments.filter(match);
   const groups = new Map<string, Comment[]>();
   for (const c of shown) groups.set(c.path ?? '', [...(groups.get(c.path ?? '') ?? []), c]);
@@ -340,10 +355,7 @@ function CommentsTab({ review }: { review: ReviewData }) {
               <button
                 key={c.id}
                 type="button"
-                onClick={() =>
-                  c.path &&
-                  void navigate({ to: '/r/$id/files', params: { id }, search: { path: c.path, line: c.line } })
-                }
+                onClick={() => openComment(c)}
                 className="mb-1 w-full rounded-lg border border-line bg-panel p-2 text-left hover:border-accent/40"
               >
                 <span className="mb-1 flex items-center gap-1.5 text-[11px] text-muted">
@@ -367,7 +379,7 @@ function CommentsTab({ review }: { review: ReviewData }) {
 }
 
 export function RightPanel({ review }: { review: ReviewData }) {
-  const { panelTab, set } = useUi();
+  const { panelTab, set } = useUi(useShallow((s) => ({ panelTab: s.panelTab, set: s.set })));
   const trig =
     'flex items-center gap-1.5 px-3 py-2.5 text-[13px] text-muted data-[state=active]:text-fg data-[state=active]:shadow-[inset_0_-2px_0_var(--color-accent)]';
   return (

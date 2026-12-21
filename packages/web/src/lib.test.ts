@@ -1,5 +1,5 @@
 import { describe, expect, test } from 'bun:test';
-import { langOf, parseRef, patchOf, riskOf, threadsByLine } from '~/lib';
+import { langOf, parseRef, patchOf, riskOf, scopeToHunk, threadsByLine } from '~/lib';
 import { review } from '~/test-data';
 
 const file = review.files[0];
@@ -87,5 +87,33 @@ test('threadsByLine groups roots by side and end line, skipping replies and dism
   expect(Object.fromEntries([...map].map(([k, v]) => [k, v.map((c) => c.id)]))).toEqual({
     'new:3': ['a', 'b'],
     'old:3': ['c'],
+  });
+});
+
+describe('scopeToHunk', () => {
+  const twoHunks = {
+    ...file,
+    hunks: [
+      { header: '', oldStart: 1, oldLines: 3, newStart: 1, newLines: 4, lines: [] },
+      { header: '', oldStart: 20, oldLines: 3, newStart: 21, newLines: 5, lines: [] },
+    ],
+  };
+  const sel = (start: number, end: number, side: 'new' | 'old' = 'new') => ({
+    side,
+    startLineNumber: start,
+    endLineNumber: end,
+  });
+
+  test('a drag past the end of its hunk stops at the hunk', () => {
+    expect(scopeToHunk(twoHunks, sel(2, 23)).endLineNumber).toBe(4);
+  });
+  test('a drag upward stops at the start of the hunk', () => {
+    expect(scopeToHunk(twoHunks, sel(23, 2)).endLineNumber).toBe(21);
+  });
+  test('old-side numbers use the old ranges', () => {
+    expect(scopeToHunk(twoHunks, sel(21, 30, 'old')).endLineNumber).toBe(22);
+  });
+  test('a range inside one hunk is unchanged', () => {
+    expect(scopeToHunk(twoHunks, sel(22, 24))).toEqual(sel(22, 24));
   });
 });

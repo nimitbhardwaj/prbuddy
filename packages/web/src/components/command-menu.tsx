@@ -3,11 +3,12 @@ import { useNavigate, useParams } from '@tanstack/react-router';
 import { Command } from 'cmdk';
 import { BookOpen, FileCode, FileText, Home, Moon, PanelRight, Sun } from 'lucide-react';
 import type { ReactNode } from 'react';
+import { useShallow } from 'zustand/react/shallow';
 import { Dialog } from '~/components/dialog';
 import { Kbd } from '~/components/ui';
 import type { ReviewData } from '~/lib';
 import { keys, useList } from '~/queries';
-import { useUi } from '~/store';
+import { useTheme, useUi } from '~/store';
 
 function Item({
   onSelect,
@@ -37,7 +38,8 @@ const group =
 
 /** ⌘K: reviews, chapters, files and actions. */
 export function CommandMenu() {
-  const { commandOpen, set, theme } = useUi();
+  const { commandOpen, set } = useUi(useShallow((s) => ({ commandOpen: s.commandOpen, set: s.set })));
+  const { theme, toggle: toggleTheme } = useTheme();
   const navigate = useNavigate();
   const params = useParams({ strict: false }) as { id?: string };
   const qc = useQueryClient();
@@ -106,10 +108,7 @@ export function CommandMenu() {
           <Item icon={<Home size={14} />} onSelect={() => go(() => void navigate({ to: '/' }))}>
             All reviews
           </Item>
-          <Item
-            icon={theme === 'dark' ? <Sun size={14} /> : <Moon size={14} />}
-            onSelect={() => go(() => set({ theme: theme === 'dark' ? 'light' : 'dark' }))}
-          >
+          <Item icon={theme === 'dark' ? <Sun size={14} /> : <Moon size={14} />} onSelect={() => go(toggleTheme)}>
             {theme === 'dark' ? 'Light theme' : 'Dark theme'}
           </Item>
           <Item
@@ -153,7 +152,7 @@ const SHORTCUTS: [string, [string, string][]][] = [
 ];
 
 export function HelpDialog() {
-  const { helpOpen, set } = useUi();
+  const { helpOpen, set } = useUi(useShallow((s) => ({ helpOpen: s.helpOpen, set: s.set })));
   return (
     <Dialog open={helpOpen} onOpenChange={(o) => set({ helpOpen: o })} title="Keyboard shortcuts">
       <div className="grid gap-4 sm:grid-cols-3">

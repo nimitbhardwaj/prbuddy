@@ -119,3 +119,21 @@ export function threadsByLine(comments: Comment[], path: string): Map<string, Co
 }
 
 export const repliesTo = (comments: Comment[], id: string) => comments.filter((c) => c.replyTo === id);
+
+/**
+ * Keeps a drag selection inside the hunk it started in (the start is where the drag began): GitHub and
+ * `comment add` reject a range that spans the gap between two hunks.
+ */
+export function scopeToHunk<R extends { side: 'new' | 'old'; startLineNumber: number; endLineNumber: number }>(
+  file: ReviewFile,
+  r: R,
+): R {
+  for (const h of file.hunks) {
+    const from = r.side === 'new' ? h.newStart : h.oldStart;
+    const last = from + (r.side === 'new' ? h.newLines : h.oldLines) - 1;
+    if (r.startLineNumber >= from && r.startLineNumber <= last) {
+      return { ...r, endLineNumber: Math.min(last, Math.max(from, r.endLineNumber)) };
+    }
+  }
+  return r;
+}

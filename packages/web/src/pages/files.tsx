@@ -2,6 +2,7 @@ import { useNavigate } from '@tanstack/react-router';
 import { Check, ChevronDown, ChevronRight, Columns2, Filter, MessageSquare, Rows2, SkipForward } from 'lucide-react';
 import { useEffect, useMemo, useState } from 'react';
 import { tinykeys } from 'tinykeys';
+import { useShallow } from 'zustand/react/shallow';
 import { FileDiff } from '~/components/file-diff';
 import { Button, cx, Diffstat, Empty } from '~/components/ui';
 import type { ReviewData, ReviewFile } from '~/lib';
@@ -128,10 +129,22 @@ function FileList({
   );
 }
 
-export function FilesPage({ id, path, line }: { id: string; path?: string; line?: number }) {
+export function FilesPage({
+  id,
+  path,
+  line,
+  end,
+  side = 'new',
+}: {
+  id: string;
+  path?: string;
+  line?: number;
+  end?: number;
+  side?: 'new' | 'old';
+}) {
   const { data } = useReview(id);
   const navigate = useNavigate();
-  const { diffMode, set, focus } = useUi();
+  const { diffMode, set, focus } = useUi(useShallow((s) => ({ diffMode: s.diffMode, set: s.set, focus: s.focus })));
   const mark = useReviewAction('progress', id);
   const ordered = useMemo(
     () => (data ? [...data.files.filter((f) => !f.skipped), ...data.files.filter((f) => f.skipped)] : []),
@@ -140,6 +153,10 @@ export function FilesPage({ id, path, line }: { id: string; path?: string; line?
   const file = ordered.find((f) => f.path === path) ?? ordered[0];
   const select = (p: string) => void navigate({ to: '/r/$id/files', params: { id }, search: { path: p } });
   const reviewed = new Set(data?.progress.reviewedFiles ?? []);
+  const lineFocus = useMemo(
+    () => (line && file?.path === path ? { line, endLine: end, side } : undefined),
+    [line, end, side, file?.path, path],
+  );
 
   useEffect(() => {
     if (line && file) set({ anchor: `${file.path}:${line}` });
@@ -207,10 +224,11 @@ export function FilesPage({ id, path, line }: { id: string; path?: string; line?
         </div>
         <div className="p-4">
           <div className="overflow-hidden rounded-xl border border-line bg-panel">
-            <FileDiff file={file} comments={data.comments} reviewId={id} />
+            <FileDiff file={file} comments={data.comments} reviewId={id} focus={lineFocus} />
           </div>
           <p className="mt-3 text-center text-xs text-faint">
-            Click + beside a line to comment or ask. n/p next/previous file · v reviewed · s split
+            Click + beside a line to comment or ask; drag down the line numbers first for a range. n/p next/previous
+            file · v reviewed · s split
           </p>
         </div>
       </div>

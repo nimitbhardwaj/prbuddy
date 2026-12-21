@@ -1,9 +1,11 @@
+import { useSyncExternalStore } from 'react';
 import { create } from 'zustand';
 import { persist } from 'zustand/middleware';
 
 /** UI state that isn't server data (server data lives in TanStack Query). */
 interface UiState {
-  theme: 'dark' | 'light';
+  /** 'system' follows the OS setting; a toggle that lands on the OS setting goes back to 'system'. */
+  theme: 'system' | 'dark' | 'light';
   diffMode: 'unified' | 'split';
   wide: boolean;
   focus: boolean;
@@ -25,7 +27,7 @@ interface UiState {
 export const useUi = create<UiState>()(
   persist(
     (set) => ({
-      theme: 'dark',
+      theme: 'system',
       diffMode: 'unified',
       wide: false,
       focus: false,
@@ -42,6 +44,9 @@ export const useUi = create<UiState>()(
     }),
     {
       name: 'prbuddy-ui',
+      // v0 always stored 'dark' (the old default): forget it so the OS setting applies.
+      version: 1,
+      migrate: (old) => ({ ...(old as object), theme: 'system' }),
       partialize: (s) => ({
         theme: s.theme,
         diffMode: s.diffMode,
@@ -53,3 +58,27 @@ export const useUi = create<UiState>()(
     },
   ),
 );
+
+const dark = () => window.matchMedia('(prefers-color-scheme: dark)');
+const subscribe = (onChange: () => void) => {
+  const mq = dark();
+  mq.addEventListener('change', onChange);
+  return () => mq.removeEventListener('change', onChange);
+};
+
+/** The OS colour scheme, live. */
+export const useSystemTheme = (): 'dark' | 'light' =>
+  useSyncExternalStore(subscribe, () => (dark().matches ? 'dark' : 'light'));
+
+/** The theme to render, and a toggle between dark and light. */
+export function useTheme() {
+  const system = useSystemTheme();
+  const choice = useUi((s) => s.theme);
+  const set = useUi((s) => s.set);
+  const theme = choice === 'system' ? system : choice;
+  const toggle = () => {
+    const next = theme === 'dark' ? 'light' : 'dark';
+    set({ theme: next === system ? 'system' : next });
+  };
+  return { theme, toggle };
+}

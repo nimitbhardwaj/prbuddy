@@ -1,10 +1,11 @@
 import { Link, Outlet } from '@tanstack/react-router';
 import { ArrowLeft, Bot, Moon, PanelRight, Sun } from 'lucide-react';
+import { useShallow } from 'zustand/react/shallow';
 import { RightPanel } from '~/components/right-panel';
 import { Avatar, Button, Chip, Empty, Kbd, Tip } from '~/components/ui';
 import { shortSha } from '~/lib';
 import { useReview } from '~/queries';
-import { useUi } from '~/store';
+import { useTheme, useUi } from '~/store';
 
 const tab =
   'relative px-1 py-3 text-[13px] text-muted hover:text-fg data-[status=active]:text-fg data-[status=active]:after:absolute data-[status=active]:after:inset-x-0 data-[status=active]:after:-bottom-px data-[status=active]:after:h-0.5 data-[status=active]:after:bg-accent';
@@ -34,7 +35,8 @@ function SidePanel({ review }: { review: NonNullable<ReturnType<typeof useReview
 
 export function ReviewLayout({ id }: { id: string }) {
   const review = useReview(id);
-  const { panelOpen, focus, theme, set } = useUi();
+  const { panelOpen, focus, set } = useUi(useShallow((s) => ({ panelOpen: s.panelOpen, focus: s.focus, set: s.set })));
+  const { theme, toggle: toggleTheme } = useTheme();
   if (review.isLoading) return <p className="p-10 text-center text-muted">Loading review…</p>;
   if (!review.data) {
     return (
@@ -99,12 +101,7 @@ export function ReviewLayout({ id }: { id: string }) {
           >
             <Kbd>⌘K</Kbd>
           </button>
-          <Button
-            variant="ghost"
-            size="sm"
-            aria-label="Theme"
-            onClick={() => set({ theme: theme === 'dark' ? 'light' : 'dark' })}
-          >
+          <Button variant="ghost" size="sm" aria-label="Theme" onClick={toggleTheme}>
             {theme === 'dark' ? <Sun size={14} /> : <Moon size={14} />}
           </Button>
           <Button
