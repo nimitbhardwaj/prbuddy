@@ -164,6 +164,56 @@ export function parseWalkthrough(markdown: string): { walkthrough: Walkthrough; 
   return { walkthrough: { title, outline, stops, notCovered: notCoveredPaths(tree).paths }, problems, tree };
 }
 
+/** A stop longer than this is split, so each one shows a single idea and is easy to comment on. */
+export const MAX_STOP_LINES = 60;
+const NO_CODE_SECTIONS = new Set(['not covered', 'questions for the author']);
+
+/**
+ * Keeps the walkthrough code-first: short stops, code in every section, and changed code shown as a stop
+ * (where the reviewer can comment) rather than only named in the text.
+ */
+function checkReadability(walkthrough: Walkthrough, tree: Root, index: ChangeIndex): Problem[] {
+  const file = 'walkthrough.md';
+  const problems: Problem[] = [];
+  for (const stop of walkthrough.stops) {
+    const lines = stop.end - stop.start + 1;
+    if (lines > MAX_STOP_LINES) {
+      problems.push({
+        file,
+        line: stop.line,
+        message: `${stop.id} is ${lines} lines; split it into stops of at most ${MAX_STOP_LINES} lines, one idea each`,
+      });
+    }
+  }
+  walkthrough.outline.forEach((item, i) => {
+    const next = walkthrough.outline[i + 1];
+    const leaf = !next || next.depth <= item.depth;
+    if (leaf && item.stops.length === 0 && !NO_CODE_SECTIONS.has(item.text.toLowerCase())) {
+      problems.push({
+        file,
+        line: item.line,
+        message: `"${item.text}" has no code; add a show block for the code it explains, or merge it into a neighbouring section`,
+      });
+    }
+  });
+  walk(tree, (n) => {
+    if (n.type !== 'inlineCode') return;
+    const ref = parseRef((n as InlineCode).value);
+    const f = ref && index.files.get(ref.path);
+    if (!ref || !f || f.skipped || !Number.isFinite(ref.start)) return;
+    const side: Side = f.status === 'deleted' ? 'old' : 'new';
+    const shown = walkthrough.stops.some((s) => s.path === ref.path && s.start <= ref.start && s.end >= ref.end);
+    if (!shown && overlapsHunk(f, side, ref.start, ref.end)) {
+      problems.push({
+        file,
+        line: lineOf(n),
+        message: `\`${ref.path}:${ref.start}\` is changed code; show it in a show block so the reviewer can read and comment on it`,
+      });
+    }
+  });
+  return problems;
+}
+
 /** Full check against the change (spec 4.4). */
 export function validateWalkthrough(
   markdown: string,
@@ -182,6 +232,7 @@ export function validateWalkthrough(
     }
   }
   problems.push(...checkInlineRefs(file, tree, index));
+  problems.push(...checkReadability(walkthrough, tree, index));
   const covered = new Set([...walkthrough.stops.map((s) => s.path), ...walkthrough.notCovered]);
   const { line } = notCoveredPaths(tree);
   for (const [path, f] of index.files) {

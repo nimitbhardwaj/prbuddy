@@ -62,21 +62,42 @@ low | medium | high: one sentence why.
 
 ## walkthrough.md
 
-A story through the change, as if the author walked the reviewer through it.
+The reviewer reads this top to bottom **instead of** the raw diff, and comments directly on the code in it. So it is mostly code, with just enough text to say what each piece is and what to look for. Think of the author sitting next to the reviewer, scrolling through the change: "this is where X happens; notice Y".
 
-- `#` title, a short intro, then headings in reading order: the heart of the change first, consequences next, wiring and config last.
-- `##` chapters; `###` sections and `####` subsections for big chapters. No deeper headings. Name headings after concepts, not file names.
-- Show code with a fenced block whose info string is `show`, naming changed lines; the optional body is a one-line caption:
+**Shape**
+
+- `#` title, then a 2–4 sentence intro: what the change does and the order you'll go through it.
+- `##` chapters in reading order: the heart of the change first, consequences next, wiring, config and tests last. `###` sections and `####` subsections for big chapters; no deeper. Name headings after concepts ("Validating the token"), not file names.
+- Every section is **text, then code**, repeated:
+  1. 1–3 short sentences: what this code is for and what to check in it (an edge case, an invariant, a behaviour change).
+  2. A `show` block with the code. Its body is a one-line caption saying what to look at.
 
   ````markdown
+  ### Rejecting expired tokens
+
+  The token is now checked before the session lookup, so an expired token never touches the database. Check the order of the two `if`s.
+
   ```show src/auth/verify.ts:30-44
-  One-time token check
+  Expiry check, then signature
   ```
   ````
 
-- Refer to other code inline as `` `path:line` `` or `` `path:start-end` ``. It may be an unchanged file, such as a caller.
-- Explain; don't judge. Judgement goes in suggestions.
-- End with `## Not covered`: every changed, non-skipped file that has no `show` block, each with a one-line reason. Every changed, non-skipped file must be in a `show` block or here.
+**Code blocks (stops)**
+
+- One idea per stop, **at most 60 lines** (save rejects longer ones). Prefer 10–30. Split a long function or file into several stops, each with its own sentence.
+- Show the important parts of every changed hunk. For a new file, walk it in pieces: the types or entry point first, then the logic. A reviewer should not need to open the Files tab to understand the change.
+- Every section needs at least one stop (except `## Not covered` and `## Questions for the author`); save rejects a section that is only text. Merge thin sections instead.
+- Changed code you mention must be shown: an inline `` `path:line` `` pointing at changed lines is rejected unless a stop already covers those lines. Inline refs are for **unchanged** code, such as a caller or the old definition.
+
+**Text**
+
+- Short, plain sentences. No paragraph longer than 3 sentences between two stops.
+- Explain what the code does and why; don't judge. Judgement goes in suggestions.
+- Don't repeat the code in words. Point at what matters ("the retry only runs for 5xx").
+
+**End**
+
+- `## Not covered`: every changed, non-skipped file that has no `show` block, each with a one-line reason (e.g. "renames only", "test fixtures"). Every changed, non-skipped file must be in a `show` block or here.
 - Optional last chapter: `## Questions for the author`.
 
 ## suggestions.json

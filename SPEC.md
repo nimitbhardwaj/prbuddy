@@ -77,6 +77,12 @@ Fits on one screen. Sections:
 
 A story through the change, read top to bottom, like the author walking you through it.
 
+It is **code-first**: the reviewer reads it instead of the raw diff and comments on the code in it. Each section is 1–3 short sentences (what the code is for, what to check), then a `show` block. `prbuddy save` enforces this:
+
+- a stop is at most 60 lines (one idea each);
+- every leaf section has at least one stop (except `Not covered` and `Questions for the author`);
+- an inline ref to changed lines is an error unless a stop already covers them: changed code is shown, so it can be commented on.
+
 - Plain Markdown. `#` title, a short intro, then a tree of headings in reading order:
   - `##` **chapters**: the heart of the change first, consequences next, wiring and config last;
   - `###` **sections** and `####` **subsections** inside them, for big chapters (deeper headings are an error).

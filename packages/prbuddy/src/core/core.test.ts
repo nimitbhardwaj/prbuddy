@@ -131,6 +131,25 @@ describe('save validation', () => {
     expect(err).toContain('suggestion 1: src/a.ts:1 (new) is not in the diff');
   });
 
+  test('walkthrough stays code-first: short stops, code in every section, changed code shown', async () => {
+    const err = await saveWith({
+      '.prbuddy/reviews/branch-feat-x/draft/walkthrough.md':
+        '# T\n\n## Big\n\n```show src/a.ts:1-70\n```\n\n## Only text\n\nSee `src/b.ts:2` and `src/a.ts:2`.\n\n## Not covered\n\n- `src/b.ts`: later\n\n## Questions for the author\n\n- why?\n',
+    }).catch((e: Error) => e.message);
+    expect(err).toContain('src/a.ts:1-70 is 70 lines; split it');
+    expect(err).toContain('"Only text" has no code');
+    expect(err).toContain('`src/b.ts:2` is changed code; show it');
+    expect(err).not.toContain('src/a.ts:2` is changed'); // unchanged line: a plain reference is fine
+    expect(err).not.toContain('"Not covered" has no code');
+    expect(err).not.toContain('"Questions for the author" has no code');
+  });
+
+  test('a ref to code already shown in a stop is fine', async () => {
+    const md =
+      '# T\n\n## B\n\n```show src/b.ts:1-3\n```\n\nLine `src/b.ts:2` returns.\n\n### Tweak\n\n```show src/a.ts:10-10\n```\n\n## Not covered\n\n- none\n';
+    expect((await saveWith({ '.prbuddy/reviews/branch-feat-x/draft/walkthrough.md': md })).stops).toBe(2);
+  });
+
   test('brief needs its sections and a risk level', async () => {
     const err = await saveWith({
       '.prbuddy/reviews/branch-feat-x/draft/brief.md': '# T\n\n## Why\n\nx\n\n## Risk\n\nsmall\n',
