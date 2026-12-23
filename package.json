@@ -1,6 +1,7 @@
 {
   "name": "prbuddy-workspace",
   "private": true,
+  "packageManager": "bun@1.4.4",
   "workspaces": [
     "packages/*"
   ],
@@ -11,10 +12,12 @@
     "test": "bun run --filter '*' test",
     "lint": "biome check .",
     "format": "biome check --write .",
-    "check": "bun run lint && bun run typecheck && bun run test",
-    "dev:web": "bun run --filter @prbuddy/web dev"
+    "check": "bun run lint && bun run typecheck && bun run knip && bun run test",
+    "dev:web": "bun run --filter @prbuddy/web dev",
+    "knip": "knip"
   },
   "devDependencies": {
-    "@biomejs/biome": "^2.6.11"
+    "@biomejs/biome": "^2.6.11",
+    "knip": "^6.57.0"
   }
 }

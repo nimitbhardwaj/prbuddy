@@ -1,0 +1,50 @@
+name: Release
+
+# Bump the version in packages/prbuddy/package.json, then: git tag v1.2.3 && git push origin v1.2.3
+on:
+  push:
+    tags: ["v*"]
+
+permissions:
+  contents: read
+
+jobs:
+  build:
+    # Each platform builds its own: the terminal UI's native library is only installed for the machine it's on.
+    strategy:
+      matrix:
+        include:
+          - { runner: macos-latest, target: darwin-arm64 }
+          - { runner: macos-15-intel, target: darwin-x64 }
+          - { runner: ubuntu-latest, target: linux-x64 }
+          - { runner: ubuntu-24.04-arm, target: linux-arm64 }
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v7
+      - uses: oven-sh/setup-bun@v2
+      - run: bun install --frozen-lockfile
+      - run: bun run build
+      - run: bun run check
+      - name: The binary reports the tagged version
+        run: test "v$(packages/prbuddy/dist/prbuddy --version)" = "$GITHUB_REF_NAME"
+      - run: tar -czf prbuddy-${{ matrix.target }}.tar.gz -C packages/prbuddy/dist prbuddy
+      - uses: actions/upload-artifact@v7
+        with:
+          name: prbuddy-${{ matrix.target }}
+          path: prbuddy-${{ matrix.target }}.tar.gz
+
+  publish:
+    needs: build
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/download-artifact@v8
+        with:
+          merge-multiple: true
+      - run: sha256sum prbuddy-*.tar.gz > checksums.txt
+      - run: gh release create "$GITHUB_REF_NAME" prbuddy-*.tar.gz checksums.txt --generate-notes
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
