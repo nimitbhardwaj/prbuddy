@@ -1,5 +1,5 @@
-import { lstatSync, realpathSync, rmSync } from 'node:fs';
-import { chmod, mkdtemp } from 'node:fs/promises';
+import { lstatSync, realpathSync } from 'node:fs';
+import { chmod, mkdtemp, rm } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { basename, dirname, join, relative, resolve, sep } from 'node:path';
 import type { StreamEvent } from '@/commands/define';
@@ -113,19 +113,16 @@ function selfCommand(): string[] {
   return basename(exe).startsWith('bun') ? [exe, Bun.main] : [exe];
 }
 
-const shimDirs: string[] = [];
-
 /**
- * Puts a `prbuddy` shim first on PATH, so the agent runs this same prbuddy. It lives in a fresh temp folder, never
+ * Runs `fn` with a `prbuddy` shim first on PATH, so the agent runs this same prbuddy. It lives in a fresh temp folder, never
  * in the repo: a branch could commit its own `git` next to it. `head` pins `prbuddy show|grep|diff` to that commit
  * (Ask: the saved review's), even when the branch has moved on since.
  */
-export async function agentEnv(head?: string): Promise<Record<string, string>> {
+export async function withAgentEnv<T>(
+  head: string | undefined,
+  fn: (env: Record<string, string>) => Promise<T>,
+): Promise<T> {
   const bin = await mkdtemp(join(tmpdir(), 'prbuddy-bin-'));
-  if (shimDirs.push(bin) === 1)
-    process.on('exit', () => {
-      for (const dir of shimDirs) rmSync(dir, { recursive: true, force: true });
-    });
   const shim = join(bin, 'prbuddy');
   const quoted = selfCommand().map((p) => `'${p.replaceAll("'", `'\\''`)}'`);
   await Bun.write(shim, `#!/bin/sh\nexec ${quoted.join(' ')} "$@"\n`);
@@ -135,7 +132,11 @@ export async function agentEnv(head?: string): Promise<Record<string, string>> {
   env.PATH = `${bin}:${process.env.PATH ?? ''}`;
   delete env.PRBUDDY_HEAD;
   if (head) env.PRBUDDY_HEAD = head;
-  return env;
+  try {
+    return await fn(env);
+  } finally {
+    await rm(bin, { recursive: true, force: true });
+  }
 }
 
 export async function getAgent(config: Config): Promise<Agent> {

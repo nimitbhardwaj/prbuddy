@@ -1,6 +1,6 @@
 import { join } from 'node:path';
 import { z } from 'zod';
-import { agentEnv, getAgent } from '@/agent/adapter';
+import { getAgent, withAgentEnv } from '@/agent/adapter';
 import type { StreamEvent } from '@/commands/define';
 import type { StoredReview } from '@/commands/shared';
 import type { Config } from '@/core/config';
@@ -100,9 +100,8 @@ export async function ask(input: AskInput): Promise<{ threadId: string; answer: 
   });
   const anchor = input.anchor ? `\n\n(The reviewer is looking at \`${input.anchor}\`.)` : '';
   const question = `${input.question}${anchor}`;
-  const env = await agentEnv(review.meta.headSha);
   const resume = agent.canResume && thread.sessionId && thread.agent === agent.name ? thread.sessionId : undefined;
-  const fresh = async () =>
+  const fresh = async (env: Record<string, string>) =>
     agent.run({
       root,
       mode: 'ask',
@@ -111,15 +110,15 @@ export async function ask(input: AskInput): Promise<{ threadId: string; answer: 
       abort: input.abort,
       prompt: `${await contextFor(review)}${replay(thread)}\n\nReviewer: ${question}`,
     });
-  let result: Awaited<ReturnType<typeof fresh>>;
-  if (resume) {
-    result = await agent
+  const result = await withAgentEnv(review.meta.headSha, (env) => {
+    if (!resume) return fresh(env);
+    return agent
       .run({ root, mode: 'ask', env, emit: input.emit, abort: input.abort, sessionId: resume, prompt: question })
       .catch((err) => {
         if (input.abort?.signal.aborted) throw err;
-        return fresh();
+        return fresh(env);
       });
-  } else result = await fresh();
+  });
 
   const at = new Date().toISOString();
   thread.messages.push({ role: 'user', text: input.question, ...(input.anchor ? { anchor: input.anchor } : {}), at });

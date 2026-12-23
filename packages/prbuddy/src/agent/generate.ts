@@ -1,5 +1,5 @@
 import skillText from '@pkg/skill/SKILL.md' with { type: 'text' };
-import { agentEnv, getAgent } from '@/agent/adapter';
+import { getAgent, withAgentEnv } from '@/agent/adapter';
 import type { StreamEvent } from '@/commands/define';
 import type { Config } from '@/core/config';
 import { PrbuddyError } from '@/core/errors';
@@ -39,14 +39,10 @@ In the shell, only \`prbuddy diff|show|grep|save\` may run, one plain command pe
 If the diff output is too long to show, read the saved output with your file-reading tool in small ranges, or run \`prbuddy diff\` again with \`--path '<glob>'\` for one area at a time.
 You may only write files under .prbuddy/reviews/<id>/draft/, with your file-writing tool; other edits are blocked.`;
   input.emit({ type: 'status', text: `generating with ${agent.name}` });
-  const result = await agent.run({
-    root: input.root,
-    mode: 'generate',
-    env: await agentEnv(),
-    emit: input.emit,
-    abort: input.abort,
-    prompt,
-  });
+  const { root, emit, abort } = input;
+  const result = await withAgentEnv(undefined, (env) =>
+    agent.run({ root, mode: 'generate', env, emit, abort, prompt }),
+  );
   const meta = await loadMeta(input.root, input.id).catch(() => null);
   return { id: input.id, saved: meta !== null && meta.createdAt >= started, text: result.text };
 }

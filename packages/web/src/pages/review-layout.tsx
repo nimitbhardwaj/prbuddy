@@ -125,7 +125,8 @@ export function ReviewLayout({ id }: { id: string }) {
         <main className="min-w-0 flex-1 overflow-hidden">
           <Outlet />
         </main>
-        <SidePanel review={review.data} hidden={!showPanel} />
+        {/* A panel per review: a question or answer must not show up under another one. */}
+        <SidePanel key={id} review={review.data} hidden={!showPanel} />
       </div>
     </div>
   );

@@ -2,7 +2,7 @@ import { describe, expect, test } from 'bun:test';
 import { chmodSync, existsSync, symlinkSync } from 'node:fs';
 import { join } from 'node:path';
 import { answer, decideAcp } from '@/agent/acp';
-import { agentEnv, allowCommand, decide } from '@/agent/adapter';
+import { allowCommand, decide, withAgentEnv } from '@/agent/adapter';
 import { checkConsent } from '@/agent/ask';
 import { claudeExecutable } from '@/agent/claude';
 import { allowedTools, claudeCliAgent } from '@/agent/claude-cli';
@@ -461,10 +461,14 @@ describe('agent permission policy', () => {
     symlinkSync(outside, join(repo, '.prbuddy/reviews/pr-2'));
     expect(write('pr-2/draft/brief.md')).toBe(false);
   });
-  test('the prbuddy shim is outside the repo', async () => {
-    const bin = (await agentEnv()).PATH?.split(':')[0] ?? '';
+  test('the prbuddy shim is outside the repo, and gone after the run', async () => {
+    const bin = await withAgentEnv(undefined, async (env) => {
+      const dir = env.PATH?.split(':')[0] ?? '';
+      expect(existsSync(join(dir, 'prbuddy'))).toBe(true);
+      return dir;
+    });
     expect(bin).toContain('prbuddy-bin-');
-    expect(existsSync(join(bin, 'prbuddy'))).toBe(true);
+    expect(existsSync(bin)).toBe(false);
   });
   test("a branch can't agree to send code for you", async () => {
     const repo = await makeRepo();

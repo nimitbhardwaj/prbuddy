@@ -24,8 +24,8 @@ jobs:
       - uses: actions/checkout@v7
       - uses: oven-sh/setup-bun@v2
       - run: bun install --frozen-lockfile
-      - run: bun run check
       - run: bun run build
+      - run: bun run check
       - name: The binary reports the tagged version
         run: test "v$(packages/prbuddy/dist/prbuddy --version)" = "$GITHUB_REF_NAME"
       - run: tar -czf prbuddy-${{ matrix.target }}.tar.gz -C packages/prbuddy/dist prbuddy
