@@ -28,7 +28,10 @@ export async function generate(input: {
 ---
 
 Run these steps now. The target flags to use on every prbuddy command are: \`${flag || '(none: the current branch)'}\`.
-The \`prbuddy\` command is on PATH. You may only write files under .prbuddy/reviews/<id>/draft/; other edits are blocked.`;
+The \`prbuddy\` command is on PATH, and you are already in the repo.
+In the shell, only \`prbuddy diff|show|grep|save\` may run, one plain command per call: no \`cd\`, pipes, redirects, \`;\` or \`&&\`, and no other programs (\`jq\`, \`cat\`, \`head\`, \`prbuddy --help\`). Put regexes and globs in single quotes.
+If the diff output is too long to show, read the saved output with your file-reading tool in small ranges, or run \`prbuddy diff\` again with \`--path '<glob>'\` for one area at a time.
+You may only write files under .prbuddy/reviews/<id>/draft/, with your file-writing tool; other edits are blocked.`;
   input.emit({ type: 'status', text: `generating with ${agent.name}` });
   const result = await agent.run({
     root: input.root,
