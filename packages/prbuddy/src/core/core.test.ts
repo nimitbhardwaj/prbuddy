@@ -1,10 +1,12 @@
 import { describe, expect, test } from 'bun:test';
-import { chmodSync } from 'node:fs';
+import { chmodSync, existsSync, symlinkSync } from 'node:fs';
 import { join } from 'node:path';
 import { answer, decideAcp } from '@/agent/acp';
-import { allowCommand, decide } from '@/agent/adapter';
+import { agentEnv, allowCommand, decide } from '@/agent/adapter';
+import { checkConsent } from '@/agent/ask';
 import { claudeExecutable } from '@/agent/claude';
 import { allowedTools, claudeCliAgent } from '@/agent/claude-cli';
+import { flagFor } from '@/agent/generate';
 import { commentAdd, commentEdit, commentReply } from '@/commands/comment';
 import { runCommand } from '@/commands/define';
 import { diff } from '@/commands/diff';
@@ -300,6 +302,7 @@ describe('save validation', () => {
     expect(await line2()).toBe('  return 2;');
     process.env.PRBUDDY_HEAD = first; // what Ask sets
     expect(await line2()).toBe('  return 1;');
+    expect((await runCommand(diff, B, ctx)).target.headSha).toBe(first); // and it leaves the pin below alone
     delete process.env.PRBUDDY_HEAD;
     // The branch moves on while the agent writes: save still stores what it read, and says so.
     await commit(repo, 'three', { 'src/b.ts': 'export function b() {\n  return 3;\n}\n' });
@@ -332,6 +335,56 @@ describe('save validation', () => {
     expect(after.comments.find((c) => c.body === 'on a11')).toMatchObject({ line: 11, outdated: true });
     expect(after.progress).toEqual({ readStops: ['src/b.ts:1-3'], reviewedFiles: ['src/b.ts'] });
     expect(after.meta.since).toEqual({ headSha: head, files: ['src/a.ts'] });
+  });
+
+  test('old-side comments follow the merge base when the branch is rebased', async () => {
+    const repo = await makeFixture();
+    const ctx = { cwd: repo, home: tempDir() };
+    const id = { review: 'branch-feat-x' };
+    await writeFiles(repo, goodDraft);
+    await runCommand(save, B, ctx);
+    for (const line of [10, 11])
+      await runCommand(commentAdd, { ...id, body: `old ${line}`, path: 'src/a.ts', line, side: 'old' }, ctx);
+    await git(repo, ['checkout', '-q', 'main']);
+    const a = (await git(repo, ['show', 'main:src/a.ts'])).replace('const a11 = 11;', 'const a11 = 110;');
+    await commit(repo, 'base moves', { 'src/a.ts': `// one\n// two\n${a}` });
+    await git(repo, ['checkout', '-q', 'feat/x']);
+    const mine = a.replace('const a10 = 10;', 'const a10 = 100; // changed');
+    await git(repo, ['merge', '-q', '--no-commit', '-X', 'ours', 'main']).catch(() => {});
+    await commit(repo, 'merge main', { 'src/a.ts': `// one\n// two\n${mine}` });
+    await writeFiles(repo, {
+      ...goodDraft,
+      '.prbuddy/reviews/branch-feat-x/draft/walkthrough.md': goodDraft[
+        '.prbuddy/reviews/branch-feat-x/draft/walkthrough.md'
+      ].replace('src/a.ts:10-10', 'src/a.ts:12-12'),
+    });
+    await runCommand(save, B, ctx);
+    const { comments } = await runCommand(review, id, ctx);
+    expect(comments.find((c) => c.body === 'old 10')).toMatchObject({ line: 12, outdated: false });
+    expect(comments.find((c) => c.body === 'old 11')).toMatchObject({ outdated: true });
+  });
+
+  test('a range whose last line left the diff is outdated', async () => {
+    const repo = await makeFixture();
+    const ctx = { cwd: repo, home: tempDir() };
+    const id = { review: 'branch-feat-x' };
+    const a = await git(repo, ['show', 'main:src/a.ts']);
+    const edit = (...ns: number[]) => ns.reduce((s, n) => s.replace(`a${n} = ${n};`, `a${n} = 0;`), a);
+    const draft = {
+      ...goodDraft,
+      '.prbuddy/reviews/branch-feat-x/draft/walkthrough.md': goodDraft[
+        '.prbuddy/reviews/branch-feat-x/draft/walkthrough.md'
+      ].replace('src/a.ts:10-10', 'src/a.ts:5-5'),
+    };
+    await commit(repo, 'two edits', { 'src/a.ts': edit(5, 11) });
+    await writeFiles(repo, draft);
+    await runCommand(save, B, ctx);
+    await runCommand(commentAdd, { ...id, body: 'range', path: 'src/a.ts', line: 7, endLine: 9 }, ctx);
+    await commit(repo, 'one edit', { 'src/a.ts': edit(5) }); // the diff now ends at line 8
+    await writeFiles(repo, draft);
+    await runCommand(save, B, ctx);
+    const { comments } = await runCommand(review, id, ctx);
+    expect(comments.find((c) => c.body === 'range')?.outdated).toBe(true);
   });
 
   test('replying to a draft suggestion keeps it (and your reply) when you regenerate', async () => {
@@ -390,6 +443,41 @@ describe('agent permission policy', () => {
     expect(decide('ask', root, 'Glob', { pattern: 'src/**/*.ts' }).allow).toBe(true);
     expect(decide('ask', root, 'Glob', { pattern: '/etc/**' }).allow).toBe(false);
     expect(decide('ask', root, 'Glob', { pattern: '../**' }).allow).toBe(false);
+  });
+  test('a link in the repo is judged by where it leads', async () => {
+    const repo = await makeRepo();
+    const outside = tempDir();
+    await writeFiles(outside, { id_rsa: 'secret' });
+    await writeFiles(repo, { 'src/a.ts': 'a', '.prbuddy/reviews/pr-1/draft/brief.md': 'x' });
+    symlinkSync(outside, join(repo, 'docs'));
+    symlinkSync(join(repo, 'src'), join(repo, 'lib'));
+    expect(decide('ask', repo, 'Read', { file_path: 'docs/id_rsa' }).allow).toBe(false);
+    expect(decide('ask', repo, 'Glob', { pattern: 'docs/**' }).allow).toBe(false);
+    expect(decide('ask', repo, 'Read', { file_path: 'lib/a.ts' }).allow).toBe(true);
+    const write = (p: string) => decide('generate', repo, 'Write', { file_path: `.prbuddy/reviews/${p}` }).allow;
+    expect(write('pr-1/draft/brief.md')).toBe(true);
+    symlinkSync(join(outside, 'not-there-yet'), join(repo, '.prbuddy/reviews/pr-1/draft/walkthrough.md'));
+    expect(write('pr-1/draft/walkthrough.md')).toBe(false);
+    symlinkSync(outside, join(repo, '.prbuddy/reviews/pr-2'));
+    expect(write('pr-2/draft/brief.md')).toBe(false);
+  });
+  test('the prbuddy shim is outside the repo', async () => {
+    const bin = (await agentEnv()).PATH?.split(':')[0] ?? '';
+    expect(bin).toContain('prbuddy-bin-');
+    expect(existsSync(join(bin, 'prbuddy'))).toBe(true);
+  });
+  test("a branch can't agree to send code for you", async () => {
+    const repo = await makeRepo();
+    const home = tempDir();
+    await writeFiles(repo, { '.prbuddy/consent': 'agreed' });
+    await expect(checkConsent(home, repo, false)).rejects.toThrow('Agree once');
+    await checkConsent(home, repo, true);
+    await checkConsent(home, repo, false);
+    await expect(checkConsent(home, await makeRepo(), false)).rejects.toThrow('Agree once');
+  });
+  test('generate --review targets that review, not the current branch', () => {
+    expect(flagFor({ review: 'pr-482' })).toBe('--pr 482');
+    expect(() => flagFor({ review: 'branch-feat-x' })).toThrow('pass --branch');
   });
   test("a repo's own config can't choose the agent command", async () => {
     const repo = await makeRepo();
@@ -699,6 +787,16 @@ describe('github', () => {
 
 test('branch slug', () => {
   expect(slug('Feat/Big Thing!!')).toBe('feat-big-thing');
+});
+
+test('a branch name without ASCII letters still gets an id', async () => {
+  expect(await reviewId(await makeRepo(), { branch: '修正' })).toMatch(/^branch-[0-9a-f]{6}$/);
+});
+
+test('a bad regex is an error, not "no matches"', async () => {
+  const ctx = { cwd: await makeFixture(), home: tempDir() };
+  expect((await runCommand(grep, { ...B, pattern: 'nowhere' }, ctx)).matches).toEqual([]);
+  await expect(runCommand(grep, { ...B, pattern: 'foo(' }, ctx)).rejects.toThrow();
 });
 
 test('branches whose names slug alike keep separate reviews', async () => {

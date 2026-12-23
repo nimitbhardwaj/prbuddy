@@ -3,7 +3,7 @@ import { z } from 'zod';
 import { defineCommand } from '@/commands/define';
 import { changeIndex, openRepo } from '@/commands/shared';
 import { type Change, findInjection, loadChange } from '@/core/change';
-import { type DiffFile, diffLines, parseDiff, remapLine } from '@/core/diff';
+import { type DiffFile, parseDiff, remapLine } from '@/core/diff';
 import { PrbuddyError } from '@/core/errors';
 import { diffPatch, revParse } from '@/core/git';
 import {
@@ -26,6 +26,7 @@ import {
 } from '@/core/store';
 import { resolveTarget, reviewId, targetOptions, targetShape } from '@/core/target';
 import {
+  checkCommentRange,
   formatProblems,
   type Problem,
   type Suggestion,
@@ -64,20 +65,31 @@ function metaOf(change: Change): Meta {
   };
 }
 
-/** What changed from the last saved review's head to this one, per file. Null if the old head is gone. */
-async function changesSince(root: string, oldHead: string, newHead: string): Promise<DiffFile[] | null> {
-  const patch = await diffPatch(root, oldHead, newHead, 0).catch(() => null);
+/** What changed between two commits (the last saved review's and this one's), per file. Null if the old one is gone. */
+async function changesSince(root: string, from: string, to: string): Promise<DiffFile[] | null> {
+  const patch = await diffPatch(root, from, to, 0).catch(() => null);
   return patch === null ? null : parseDiff(patch);
 }
 
-/** Moves a new-side comment along with the lines it's on; false when those lines themselves changed. */
-function follow(c: Comment, since: DiffFile[]): boolean {
-  const f = since.find((x) => (x.oldPath ?? x.path) === c.path);
-  if (!f || !c.line || c.side === 'old') return true;
+/** What moved since the last save: the head (new-side lines) and the merge base (old-side lines). */
+interface Since {
+  head: DiffFile[] | null;
+  base: DiffFile[] | null;
+}
+
+/** Moves a comment along with the lines it's on; false when those lines themselves changed. */
+function follow(c: Comment, since: Since, files: Map<string, DiffFile>): boolean {
+  const inHead = since.head?.find((x) => (x.oldPath ?? x.path) === c.path);
+  if (inHead) c.path = inHead.path;
+  if (!c.path || !c.line) return true;
+  if (c.side === 'old' && !since.base) return false; // the old merge base is gone: nothing says where the line went
+  const basePath = files.get(c.path)?.oldPath ?? c.path;
+  const f = c.side === 'old' ? since.base?.find((x) => x.path === basePath) : inHead;
+  if (!f) return true;
   const line = remapLine(f, c.line);
   const end = c.endLine ? remapLine(f, c.endLine) : line;
   if (line === null || end === null) return false;
-  Object.assign(c, { path: f.path, line }, c.endLine ? { endLine: end } : {});
+  Object.assign(c, { line }, c.endLine ? { endLine: end } : {});
   return true;
 }
 
@@ -86,20 +98,15 @@ function follow(c: Comment, since: DiffFile[]): boolean {
  * (your reply would lose its thread). After new commits, comments move with their lines; a comment whose lines
  * changed or left the diff is outdated, for good (like GitHub's).
  */
-function mergeComments(
-  existing: Comment[],
-  suggestions: Suggestion[],
-  change: Change,
-  since: DiffFile[] | null,
-): Comment[] {
+function mergeComments(existing: Comment[], suggestions: Suggestion[], change: Change, since: Since): Comment[] {
   const files = new Map(change.files.map((f) => [f.path, f]));
   const answered = new Set(existing.map((c) => c.replyTo));
   const kept = existing.filter((c) => c.source !== 'suggestion' || c.status !== 'draft' || answered.has(c.id));
   for (const c of kept) {
     if (!c.path || !c.line || c.source === 'github') continue;
-    const moved = since ? follow(c, since) : true;
-    const f = files.get(c.path);
-    c.outdated = c.outdated || !moved || !f || !diffLines(f, c.side ?? 'new').has(c.line);
+    const followed = follow(c, since, files);
+    const offDiff = checkCommentRange(files.get(c.path), c.path, c.side ?? 'new', c.line, c.endLine) !== null;
+    c.outdated = c.outdated || !followed || offDiff;
   }
   const now = new Date().toISOString();
   const fresh: Comment[] = suggestions.map((s) => ({
@@ -162,11 +169,14 @@ export const save = defineCommand({
       const old = await loadMeta(repo.root, change.target.id).catch(() => null);
       const moved = old !== null && old.headSha !== change.target.headSha;
       const since = moved ? await changesSince(repo.root, old.headSha, change.target.headSha) : null;
+      const rebased = old !== null && old.mergeBase !== change.target.mergeBase;
+      const base = rebased ? await changesSince(repo.root, old.mergeBase, change.target.mergeBase) : [];
       // Read and reviewed marks don't survive new commits to their file: you haven't seen those lines yet.
       const touched = new Set(since?.flatMap((f) => [f.path, f.oldPath ?? f.path]) ?? []);
       const fresh = (path: string) => !touched.has(path);
       const progress = await loadProgress(repo.root, change.target.id);
-      const comments = mergeComments(await loadComments(repo.root, change.target.id), sg.suggestions, change, since);
+      const existing = await loadComments(repo.root, change.target.id);
+      const comments = mergeComments(existing, sg.suggestions, change, { head: since, base });
       await Promise.all([
         writeJson(join(dir, 'meta.json'), {
           ...metaOf(change),

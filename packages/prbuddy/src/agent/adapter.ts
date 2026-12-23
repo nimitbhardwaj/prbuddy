@@ -1,5 +1,7 @@
-import { chmod, mkdir } from 'node:fs/promises';
-import { basename, join, resolve, sep } from 'node:path';
+import { lstatSync, realpathSync, rmSync } from 'node:fs';
+import { chmod, mkdtemp } from 'node:fs/promises';
+import { tmpdir } from 'node:os';
+import { basename, dirname, join, relative, resolve, sep } from 'node:path';
 import type { StreamEvent } from '@/commands/define';
 import type { Config } from '@/core/config';
 import { PrbuddyError } from '@/core/errors';
@@ -52,10 +54,28 @@ export function allowCommand(mode: Mode, command: string): Decision {
   return { allow: false, reason: `only \`prbuddy show|diff|grep${mode === 'generate' ? '|save' : ''}\` may run here` };
 }
 
+/**
+ * Where a path really leads once links are followed: a branch can commit `docs/x -> ~/.ssh`. Parts that don't exist
+ * yet are kept as they are. Null for a link to nowhere, since writing to it would create its target.
+ */
+function realPath(path: string): string | null {
+  try {
+    return realpathSync(path);
+  } catch {
+    if (lstatSync(path, { throwIfNoEntry: false })?.isSymbolicLink()) return null;
+    const parent = dirname(path) === path ? path : realPath(dirname(path));
+    return parent && join(parent, basename(path));
+  }
+}
+
+const inside = (dir: string, path: string) => path === dir || path.startsWith(dir + sep);
+
 /** May the agent read here? Only inside the repo: you agreed to send this repo's code, not the rest of your disk. */
 export function allowRead(root: string, path: string): Decision {
   const full = resolve(root, path);
-  if (!path.startsWith('~') && (full === root || full.startsWith(root + sep))) return { allow: true };
+  const real = realPath(full);
+  if (!path.startsWith('~') && inside(root, full) && real && inside(realPath(root) ?? root, real))
+    return { allow: true };
   return { allow: false, reason: `read only inside the repo (${root})` };
 }
 
@@ -65,7 +85,9 @@ export function allowWrite(mode: Mode, root: string, path: string): Decision {
   const reviews = join(prbuddyDir(root), 'reviews') + sep;
   const full = resolve(root, path);
   const [id, folder, ...rest] = full.startsWith(reviews) ? full.slice(reviews.length).split(sep) : [];
-  if (id && REVIEW_ID.test(id) && folder === 'draft' && rest.length > 0) return { allow: true };
+  // No links on the way: one inside the repo could still point a draft at another file.
+  const linked = realPath(full) !== join(realPath(root) ?? root, relative(root, full));
+  if (id && REVIEW_ID.test(id) && folder === 'draft' && rest.length > 0 && !linked) return { allow: true };
   return { allow: false, reason: `write only under ${reviews}<review id>/draft/` };
 }
 
@@ -91,13 +113,19 @@ function selfCommand(): string[] {
   return basename(exe).startsWith('bun') ? [exe, Bun.main] : [exe];
 }
 
+const shimDirs: string[] = [];
+
 /**
- * Puts a `prbuddy` shim first on PATH, so the agent runs this same prbuddy. `head` pins `prbuddy show|grep` to
- * that commit (Ask: the saved review's), even when the branch has moved on since.
+ * Puts a `prbuddy` shim first on PATH, so the agent runs this same prbuddy. It lives in a fresh temp folder, never
+ * in the repo: a branch could commit its own `git` next to it. `head` pins `prbuddy show|grep|diff` to that commit
+ * (Ask: the saved review's), even when the branch has moved on since.
  */
-export async function agentEnv(root: string, head?: string): Promise<Record<string, string>> {
-  const bin = join(prbuddyDir(root), 'bin');
-  await mkdir(bin, { recursive: true });
+export async function agentEnv(head?: string): Promise<Record<string, string>> {
+  const bin = await mkdtemp(join(tmpdir(), 'prbuddy-bin-'));
+  if (shimDirs.push(bin) === 1)
+    process.on('exit', () => {
+      for (const dir of shimDirs) rmSync(dir, { recursive: true, force: true });
+    });
   const shim = join(bin, 'prbuddy');
   const quoted = selfCommand().map((p) => `'${p.replaceAll("'", `'\\''`)}'`);
   await Bun.write(shim, `#!/bin/sh\nexec ${quoted.join(' ')} "$@"\n`);
@@ -112,7 +140,8 @@ export async function agentEnv(root: string, head?: string): Promise<Record<stri
 
 export async function getAgent(config: Config): Promise<Agent> {
   if (config.agent === 'acp') {
-    if (!config.acp) throw new PrbuddyError('bad_request', 'agent "acp" needs `acp.command` in .prbuddy/config.json');
+    if (!config.acp)
+      throw new PrbuddyError('bad_request', 'agent "acp" needs `acp.command` in ~/.config/prbuddy/config.json');
     const { acpAgent } = await import('@/agent/acp');
     return acpAgent(config.acp);
   }

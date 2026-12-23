@@ -4,10 +4,12 @@ export interface ExecOptions {
   cwd: string;
   /** Written to stdin, then stdin is closed. */
   input?: string;
+  /** Exit codes besides 0 that aren't failures, e.g. 1 from `grep` for no matches. */
+  okCodes?: number[];
 }
 
 /** Runs a program with an argument array (never a shell string) and returns stdout; throws on a non-zero exit. */
-export async function exec(cmd: string[], { cwd, input }: ExecOptions): Promise<string> {
+export async function exec(cmd: string[], { cwd, input, okCodes }: ExecOptions): Promise<string> {
   let proc: Bun.Subprocess<'pipe', 'pipe', 'pipe'>;
   try {
     proc = Bun.spawn(cmd, { cwd, stdin: 'pipe', stdout: 'pipe', stderr: 'pipe' });
@@ -21,7 +23,7 @@ export async function exec(cmd: string[], { cwd, input }: ExecOptions): Promise<
     new Response(proc.stderr).text(),
     proc.exited,
   ]);
-  if (code !== 0) {
+  if (code !== 0 && !okCodes?.includes(code)) {
     const name = cmd[0]?.split('/').pop();
     throw new PrbuddyError('external', err.trim().replace(/^fatal: /, '') || `${name} exited with code ${code}`);
   }

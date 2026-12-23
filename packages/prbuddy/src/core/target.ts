@@ -80,8 +80,11 @@ const headRefOf = (root: string, id: string): Promise<string | undefined> =>
  * another branch already owns the id, this branch gets the id plus a short hash of its real name.
  */
 export async function branchId(root: string, name: string): Promise<string> {
-  const id = `branch-${slug(name)}`;
-  const hashed = `${id}-${new Bun.CryptoHasher('sha256').update(name).digest('hex').slice(0, 6)}`;
+  const hash = new Bun.CryptoHasher('sha256').update(name).digest('hex').slice(0, 6);
+  const short = slug(name);
+  if (!short) return `branch-${hash}`; // no ASCII letters or digits, e.g. `修正`
+  const id = `branch-${short}`;
+  const hashed = `${id}-${hash}`;
   if ((await headRefOf(root, hashed)) !== undefined) return hashed;
   const owner = await headRefOf(root, id);
   return owner === undefined || owner === name ? id : hashed;

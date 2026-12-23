@@ -2,10 +2,16 @@ import skillText from '@pkg/skill/SKILL.md' with { type: 'text' };
 import { agentEnv, getAgent } from '@/agent/adapter';
 import type { StreamEvent } from '@/commands/define';
 import type { Config } from '@/core/config';
+import { PrbuddyError } from '@/core/errors';
 import { loadMeta } from '@/core/store';
 import type { TargetArgs } from '@/core/target';
 
-function flagFor(args: TargetArgs): string {
+export function flagFor(args: TargetArgs): string {
+  if (args.review) {
+    const pr = /^pr-(\d+)$/.exec(args.review)?.[1];
+    if (pr) return `--pr ${pr}`;
+    throw new PrbuddyError('bad_request', 'pass --branch <name> for a branch review (its name is not in the id)');
+  }
   if (args.pr) return `--pr ${args.pr}`;
   if (args.branch) return `--branch '${args.branch.replaceAll("'", '')}'${args.base ? ` --base '${args.base}'` : ''}`;
   return args.base ? `--base '${args.base}'` : '';
@@ -20,9 +26,9 @@ export async function generate(input: {
   emit: (e: StreamEvent) => void;
   abort?: AbortController;
 }): Promise<{ id: string; saved: boolean; text: string }> {
+  const flag = flagFor(input.args);
   const agent = await getAgent(input.config);
   const started = new Date().toISOString();
-  const flag = flagFor(input.args);
   const prompt = `${skillText.replace(/^---[\s\S]*?---\n/, '')}
 
 ---
@@ -36,7 +42,7 @@ You may only write files under .prbuddy/reviews/<id>/draft/, with your file-writ
   const result = await agent.run({
     root: input.root,
     mode: 'generate',
-    env: await agentEnv(input.root),
+    env: await agentEnv(),
     emit: input.emit,
     abort: input.abort,
     prompt,

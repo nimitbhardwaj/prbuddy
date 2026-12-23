@@ -34,6 +34,12 @@ export async function revParse(cwd: string, ref: string): Promise<string | null>
   return out?.trim() || null;
 }
 
+/** `path:line:text` matches at a commit, '' for none. A bad regex throws: it must not look like "no matches". */
+export function grepAt(cwd: string, sha: string, pattern: string): Promise<string> {
+  const args = ['grep', '--no-color', '--no-column', '-n', '-I', '-E', '-e', pattern, sha];
+  return exec(['git', '-c', 'core.quotePath=false', ...args], { cwd, okCodes: [1] });
+}
+
 /** File text at a commit, or null if the path doesn't exist there. */
 export function showFile(cwd: string, sha: string, path: string): Promise<string | null> {
   return tryGit(cwd, ['show', `${sha}:${path}`]);

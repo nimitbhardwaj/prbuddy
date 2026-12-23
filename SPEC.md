@@ -232,10 +232,10 @@ No config: `claude` if Claude Code is signed in, else `claude-cli` if `claude` i
 
 - `prbuddy ask "<question>" [<target>] [--thread <id>] [--anchor path:line] [--json] [--stream]`.
 - prbuddy starts an agent session in the repo and sends: the brief, the walkthrough, the diff of non-skipped files, the anchor ("the reviewer is looking at path:line"), and the question.
-- **Read-only, enforced by prbuddy, not by the prompt**: with the Agent SDK, its permission callback allows reading files inside the repo and running `prbuddy show|diff|grep`, and denies reads elsewhere on disk, edits, any other command and network tools. A command is one line with no shell syntax outside `'…'`, so `prbuddy grep 'a|b'` runs and chaining doesn't. Ask sets `PRBUDDY_HEAD` to the saved review's head, so `prbuddy show|grep` read that commit even after the branch moves. `claude-cli` gets the same as an allowed-tools list; `acp` gets it through ACP permission requests. The agent is told to read code at the reviewed commit through `prbuddy show`, not from the working tree.
+- **Read-only, enforced by prbuddy, not by the prompt**: with the Agent SDK, its permission callback allows reading files inside the repo and running `prbuddy show|diff|grep`, and denies reads elsewhere on disk, edits, any other command and network tools. A command is one line with no shell syntax outside `'…'`, so `prbuddy grep 'a|b'` runs and chaining doesn't. Ask sets `PRBUDDY_HEAD` to the saved review's head, so `prbuddy show|grep|diff` read that commit even after the branch moves. `claude-cli` gets the same as an allowed-tools list; `acp` gets it through ACP permission requests. The agent is told to read code at the reviewed commit through `prbuddy show`, not from the working tree.
 - One thread = one agent session, resumed by session id. The transcript is also saved per review (`ask/<thread>.json`), so every face shows the same history, and it's replayed if a session can't be resumed.
 - `--stream --json` prints newline-delimited JSON events (`text`, `tool`, `done`, `error`). The web server relays them as SSE; a TUI or editor plugin reads the same stream.
-- First use in a repo: a one-time notice that code is sent to your agent's model provider; consent stored in `.prbuddy/consent`.
+- First use in a repo: a one-time notice that code is sent to your agent's model provider; consent stored in `~/.config/prbuddy/consent/<hash of the repo path>`, outside the repo so a branch can't commit it.
 
 ### 7.3 Generate (`prbuddy generate`)
 
@@ -290,7 +290,6 @@ Line comments must sit on changed lines (same rule as 4.4). One **overall commen
 ```
 <repo>/.prbuddy/
   .gitignore              "*"
-  consent
   reviews/<id>/           id: "pr-482" or "branch-<slug>", one folder per PR or branch
     draft/                the agent writes brief.md, walkthrough.md, suggestions.json here;
                           `prbuddy save` checks them, stores them below, then removes draft/
@@ -302,7 +301,7 @@ Line comments must sit on changed lines (same rule as 4.4). One **overall commen
     ask/<thread>.json
 ```
 
-- Branch slug: lowercase, runs outside `[a-z0-9._-]` → `-`, trimmed. Slugs are lossy (`feat/x`, `feat-x`): when a saved review of another branch owns the id, the branch gets `branch-<slug>-<6 hex of sha256(name)>`.
+- Branch slug: lowercase, runs outside `[a-z0-9._-]` → `-`, trimmed. Slugs are lossy (`feat/x`, `feat-x`): an empty slug (`修正`) becomes the hash alone, and when a saved review of another branch owns the id, the branch gets `branch-<slug>-<6 hex of sha256(name)>`.
 - Writes go to a temp file then `rename`; one lock file per review (`proper-lockfile`), as the server and a CLI may write at once.
 - Regenerating after new commits replaces brief, walkthrough, suggestions and diff, and keeps your comments (and any draft suggestion you replied to): from `git diff -U0 <old head> <new head>`, each new-side comment moves with its lines; one whose lines changed, or left the diff, becomes `outdated` for good (as on GitHub). Read and reviewed marks are dropped for files changed since (you haven't seen those lines), and `meta.since` records the old head and those files, so Brief and Files can show what changed since your last review.
 

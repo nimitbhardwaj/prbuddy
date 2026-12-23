@@ -1,6 +1,10 @@
 import { describe, expect, test } from 'bun:test';
+import { chmodSync, existsSync } from 'node:fs';
+import { join } from 'node:path';
+import { runCommand } from '@/commands/define';
+import { save } from '@/commands/save';
 import { createApp } from '@/server';
-import { makeRepo, tempDir } from '@/testing';
+import { goodDraft, makeFixture, makeRepo, tempDir, writeFiles } from '@/testing';
 
 const HOST = '127.0.0.1:4400';
 
@@ -22,6 +26,38 @@ describe('server', () => {
     expect(res.status).toBe(200);
     expect(((await res.json()) as { text: string }).text).toContain('prbuddy');
   });
+
+  test('closing the tab stops the agent', async () => {
+    const cwd = await makeFixture();
+    const home = tempDir();
+    const dir = tempDir();
+    await writeFiles(cwd, goodDraft);
+    await runCommand(save, { branch: 'feat/x', base: 'main' }, { cwd, home });
+    await writeFiles(home, { '.config/prbuddy/config.json': JSON.stringify({ agent: 'claude-cli' }) });
+    // Says when it started and when it was told to stop.
+    await Bun.write(
+      join(dir, 'claude'),
+      `#!/bin/sh\ntrap 'touch ${dir}/stopped; exit 1' TERM\ntouch ${dir}/started\nwhile :; do sleep 0.05; done\n`,
+    );
+    chmodSync(join(dir, 'claude'), 0o755);
+    const until = async (file: string) => {
+      for (let i = 0; i < 60 && !existsSync(join(dir, file)); i++) await Bun.sleep(50);
+      return existsSync(join(dir, file));
+    };
+    const before = process.env.PRBUDDY_CLAUDE;
+    process.env.PRBUDDY_CLAUDE = join(dir, 'claude');
+    try {
+      const server = createApp({ ctx: { cwd, home }, token: 'secret', hosts: [HOST] });
+      const body = { branch: 'feat/x', question: 'why?', yes: true };
+      const res = await server.fetch(post('/api/ask', body, { accept: 'text/event-stream' }));
+      expect(await until('started')).toBe(true);
+      await res.body?.cancel();
+      expect(await until('stopped')).toBe(true);
+    } finally {
+      if (before === undefined) delete process.env.PRBUDDY_CLAUDE;
+      else process.env.PRBUDDY_CLAUDE = before;
+    }
+  }, 10_000);
 
   test('401 without the token', async () => {
     const res = await (await app()).fetch(post('/api/skill/show', {}, { authorization: 'Bearer wrong' }));

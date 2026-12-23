@@ -50,8 +50,11 @@ function addRoute(app: Hono, command: Command, ctx: Context): void {
     // Same events as `prbuddy <cmd> --stream --json`, then the result (or the error) as the last event.
     return streamSSE(c, async (sse) => {
       const send = (data: unknown) => sse.writeSSE({ data: JSON.stringify(data) });
+      // The tab closed or reloaded: stop the agent instead of letting it run on unseen.
+      const abort = new AbortController();
+      sse.onAbort(() => abort.abort());
       try {
-        const result = await runCommand(command, body, { ...ctx, emit: (e) => void send(e) });
+        const result = await runCommand(command, body, { ...ctx, abort, emit: (e) => void send(e) });
         await send({ type: 'done', result });
       } catch (err) {
         await send({ type: 'error', error: errorBody(err).error });

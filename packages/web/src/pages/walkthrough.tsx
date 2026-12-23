@@ -24,7 +24,7 @@ import { FileDiff } from '~/components/file-diff';
 import { Doc, lineOf } from '~/components/markdown';
 import { Button, cx } from '~/components/ui';
 import type { Comment, ReviewData, ReviewFile } from '~/lib';
-import { useReview, useReviewAction } from '~/queries';
+import { NO_COMMENTS, useCommentsByFile, useReview, useReviewAction } from '~/queries';
 import { isTyping } from '~/router';
 import { useUi } from '~/store';
 
@@ -192,6 +192,7 @@ function useActiveHeading(outline: Outline, root: HTMLElement | null): string | 
 /** What the Markdown overrides below need from the page. */
 interface DocState {
   review: ReviewData;
+  byFile: Map<string, Comment[]>;
   /** Source line of a heading → its outline id. */
   ids: Map<number, string>;
   /** Source line of a `show` fence → its stop. */
@@ -224,14 +225,14 @@ const components: Components = {
   h3: heading('h3'),
   h4: heading('h4'),
   pre: function Pre({ node, children }) {
-    const { review, byLine, read, currentId, root } = useDocState();
+    const { review, byFile, byLine, read, currentId, root } = useDocState();
     const stop = byLine.get(lineOf(node));
     if (!stop) return <pre>{children}</pre>;
     return (
       <StopCard
         stop={stop}
         file={review.files.find((f) => f.path === stop.path)}
-        comments={review.comments}
+        comments={byFile.get(stop.path) ?? NO_COMMENTS}
         reviewId={review.meta.id}
         read={read.has(stop.id)}
         current={currentId === stop.id}
@@ -260,9 +261,10 @@ export function WalkthroughPage({ id }: { id: string }) {
   const ids = useMemo(() => new Map(outline.map((h) => [h.line, h.id])), [outline]);
   const byLine = useMemo(() => new Map(stops.map((s) => [s.line, s])), [stops]);
   const currentId = stops[current]?.id;
+  const byFile = useCommentsByFile(data?.comments);
   const docState = useMemo(
-    () => (data ? { review: data, ids, byLine, read, currentId, root } : null),
-    [data, ids, byLine, read, currentId, root],
+    () => (data ? { review: data, byFile, ids, byLine, read, currentId, root } : null),
+    [data, byFile, ids, byLine, read, currentId, root],
   );
 
   useEffect(() => {

@@ -27,7 +27,7 @@ export const askCommand = defineCommand({
   stream: true,
   async run(args, ctx) {
     const repo = await openRepo(ctx);
-    await checkConsent(repo.root, args.yes);
+    await checkConsent(ctx.home, repo.root, args.yes);
     const review = await openReview(repo.root, args);
     return ask({
       root: repo.root,
@@ -51,7 +51,7 @@ export const generateCommand = defineCommand({
   stream: true,
   async run(args, ctx) {
     const repo = await openRepo(ctx);
-    await checkConsent(repo.root, args.yes);
+    await checkConsent(ctx.home, repo.root, args.yes);
     return runGenerate({
       root: repo.root,
       config: repo.config,

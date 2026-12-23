@@ -243,6 +243,31 @@ describe('generate', () => {
   });
 });
 
+describe('side panel', () => {
+  test('an unsent question survives switching to Comments and closing the panel', async () => {
+    useUi.setState({ panelTab: 'ask', panelOpen: true });
+    open('/r/branch-feat-x/brief');
+    const box = () => screen.getByPlaceholderText('Ask about this change…') as HTMLTextAreaElement;
+    await screen.findByPlaceholderText('Ask about this change…');
+    fireEvent.change(box(), { target: { value: 'why?' } });
+    act(() => useUi.setState({ panelTab: 'comments' }));
+    act(() => useUi.setState({ panelOpen: false }));
+    act(() => useUi.setState({ panelTab: 'ask', panelOpen: true }));
+    expect(box().value).toBe('why?');
+  });
+});
+
+describe('command menu', () => {
+  test('loads the list only once opened', async () => {
+    const { calls } = open('/r/branch-feat-x/brief');
+    await screen.findByText('low risk');
+    expect(calls.some((c) => c.name === 'list')).toBe(false);
+    act(() => useUi.setState({ commandOpen: true }));
+    await waitFor(() => expect(calls.some((c) => c.name === 'list')).toBe(true));
+    act(() => useUi.setState({ commandOpen: false }));
+  });
+});
+
 describe('theme', () => {
   const setSystem = (scheme: 'dark' | 'light') => {
     window.matchMedia = ((q: string) => ({

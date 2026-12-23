@@ -1,13 +1,13 @@
 import { useNavigate } from '@tanstack/react-router';
 import { Check, ChevronDown, ChevronRight, Columns2, Filter, MessageSquare, Rows2, SkipForward } from 'lucide-react';
-import { memo, useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import { memo, useCallback, useEffect, useMemo, useState } from 'react';
 import { useInView } from 'react-intersection-observer';
 import { tinykeys } from 'tinykeys';
 import { useShallow } from 'zustand/react/shallow';
 import { FileDiff, type LineFocus } from '~/components/file-diff';
 import { Button, cx, Diffstat, Empty } from '~/components/ui';
 import type { Comment, ReviewData, ReviewFile } from '~/lib';
-import { useReview, useReviewAction } from '~/queries';
+import { NO_COMMENTS, useCommentsByFile, useReview, useReviewAction } from '~/queries';
 import { isTyping } from '~/router';
 import { useUi } from '~/store';
 
@@ -230,23 +230,6 @@ const FileSection = memo(function FileSection({
     </section>
   );
 });
-
-/** Comments per file, reusing last render's array when a file's comments didn't change (keeps memo working). */
-function useCommentsByFile(comments: Comment[] | undefined): Map<string, Comment[]> {
-  const last = useRef(new Map<string, Comment[]>());
-  return useMemo(() => {
-    const next = new Map<string, Comment[]>();
-    for (const c of comments ?? []) if (c.path) next.set(c.path, [...(next.get(c.path) ?? []), c]);
-    for (const [path, list] of next) {
-      const old = last.current.get(path);
-      if (old?.length === list.length && old.every((c, i) => c === list[i])) next.set(path, old);
-    }
-    last.current = next;
-    return next;
-  }, [comments]);
-}
-
-const NO_COMMENTS: Comment[] = [];
 
 /** Every changed file, one after another; diffs load as you scroll to them. */
 export function FilesPage({

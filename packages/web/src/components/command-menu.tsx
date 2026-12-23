@@ -43,7 +43,7 @@ export function CommandMenu() {
   const navigate = useNavigate();
   const params = useParams({ strict: false }) as { id?: string };
   const qc = useQueryClient();
-  const list = useList();
+  const list = useList(commandOpen);
   const review = params.id ? qc.getQueryData<ReviewData>(keys.review(params.id)) : undefined;
   const go = (fn: () => void) => {
     set({ commandOpen: false });

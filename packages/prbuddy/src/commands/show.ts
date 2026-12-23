@@ -2,7 +2,7 @@ import { z } from 'zod';
 import { defineCommand } from '@/commands/define';
 import { headSha, openRepo } from '@/commands/shared';
 import { PrbuddyError } from '@/core/errors';
-import { showFile, tryGit } from '@/core/git';
+import { grepAt, showFile } from '@/core/git';
 import { targetOptions, targetShape } from '@/core/target';
 import { parseRef } from '@/core/walkthrough';
 
@@ -40,8 +40,7 @@ export const grep = defineCommand({
   async run(args, ctx) {
     const repo = await openRepo(ctx);
     const sha = await headSha(repo, args);
-    const out =
-      (await tryGit(repo.root, ['grep', '--no-color', '--no-column', '-n', '-I', '-E', '-e', args.pattern, sha])) ?? '';
+    const out = await grepAt(repo.root, sha, args.pattern);
     const matches = out
       .split('\n')
       .filter(Boolean)

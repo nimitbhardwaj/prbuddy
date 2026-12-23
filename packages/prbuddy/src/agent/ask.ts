@@ -6,7 +6,7 @@ import type { StoredReview } from '@/commands/shared';
 import type { Config } from '@/core/config';
 import { numberedDiff } from '@/core/diff';
 import { PrbuddyError } from '@/core/errors';
-import { ensurePrbuddyDir, newId, prbuddyDir, readJson, readText, withLock, writeJson } from '@/core/store';
+import { newId, readJson, readText, withLock, writeJson } from '@/core/store';
 
 export const threadSchema = z.object({
   id: z.string(),
@@ -22,13 +22,13 @@ type Thread = z.infer<typeof threadSchema>;
 const CONSENT = `prbuddy sends code from this repo (the diff, files the agent reads, your question) to your agent's model provider.
 Agree once for this repo with --yes (in the web UI: the Agree button).`;
 
-/** One-time notice per repo (spec 7.2); agreement is stored in .prbuddy/consent. */
-export async function checkConsent(root: string, yes: boolean): Promise<void> {
-  const file = Bun.file(join(prbuddyDir(root), 'consent'));
+/** One-time notice per repo (spec 7.2). Kept in your own config, not the repo: a branch must not agree for you. */
+export async function checkConsent(home: string, root: string, yes: boolean): Promise<void> {
+  const key = new Bun.CryptoHasher('sha256').update(root).digest('hex').slice(0, 16);
+  const file = Bun.file(join(home, '.config', 'prbuddy', 'consent', key));
   if (await file.exists()) return;
   if (!yes) throw new PrbuddyError('consent', CONSENT);
-  await ensurePrbuddyDir(root);
-  await Bun.write(file, `agreed ${new Date().toISOString()}\n`);
+  await Bun.write(file, `agreed ${new Date().toISOString()} ${root}\n`);
 }
 
 /** How the agent names this review on prbuddy's command line. */
@@ -100,7 +100,7 @@ export async function ask(input: AskInput): Promise<{ threadId: string; answer: 
   });
   const anchor = input.anchor ? `\n\n(The reviewer is looking at \`${input.anchor}\`.)` : '';
   const question = `${input.question}${anchor}`;
-  const env = await agentEnv(root, review.meta.headSha);
+  const env = await agentEnv(review.meta.headSha);
   const resume = agent.canResume && thread.sessionId && thread.agent === agent.name ? thread.sessionId : undefined;
   const fresh = async () =>
     agent.run({

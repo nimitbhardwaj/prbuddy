@@ -19,7 +19,14 @@ import { useUi } from '~/store';
 
 function AskTab({ review }: { review: ReviewData }) {
   const id = review.meta.id;
-  const { anchor, threads, set } = useUi(useShallow((s) => ({ anchor: s.anchor, threads: s.threads, set: s.set })));
+  const { anchor, threads, shown, set } = useUi(
+    useShallow((s) => ({
+      anchor: s.anchor,
+      threads: s.threads,
+      shown: s.panelOpen && !s.focus && s.panelTab === 'ask',
+      set: s.set,
+    })),
+  );
   const threadId = threads[id];
   const thread = review.threads.find((t) => t.id === threadId);
   const [question, setQuestion] = useState('');
@@ -27,11 +34,11 @@ function AskTab({ review }: { review: ReviewData }) {
   const consent = useConsent();
   const qc = useQueryClient();
   const end = useRef<HTMLDivElement>(null);
-  // biome-ignore lint/correctness/useExhaustiveDependencies: scroll when the conversation grows
+  // biome-ignore lint/correctness/useExhaustiveDependencies: scroll when the conversation grows or comes back into view
   useEffect(() => {
     // Braces matter: newer browsers return a Promise from scrollIntoView, and React would call it as a cleanup.
     end.current?.scrollIntoView({ block: 'end' });
-  }, [pending?.a, thread?.messages.length]);
+  }, [pending?.a, thread?.messages.length, shown]);
 
   const send = async () => {
     const q = question.trim();
@@ -405,7 +412,8 @@ export function RightPanel({ review }: { review: ReviewData }) {
           </span>
         </Tabs.Trigger>
       </Tabs.List>
-      <Tabs.Content value="ask" className="min-h-0 flex-1">
+      {/* Hidden, not unmounted: a running answer and an unsent question survive a look at Comments. */}
+      <Tabs.Content value="ask" forceMount className="min-h-0 flex-1 data-[state=inactive]:hidden">
         <AskTab review={review} />
       </Tabs.Content>
       <Tabs.Content value="comments" className="min-h-0 flex-1">

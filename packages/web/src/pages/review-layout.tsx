@@ -2,7 +2,7 @@ import { Link, Outlet } from '@tanstack/react-router';
 import { ArrowLeft, Bot, Moon, PanelRight, Sun } from 'lucide-react';
 import { useShallow } from 'zustand/react/shallow';
 import { RightPanel } from '~/components/right-panel';
-import { Avatar, Button, Chip, Empty, Kbd, Tip } from '~/components/ui';
+import { Avatar, Button, Chip, cx, Empty, Kbd, Tip } from '~/components/ui';
 import { shortSha } from '~/lib';
 import { useReview } from '~/queries';
 import { useTheme, useUi } from '~/store';
@@ -11,7 +11,14 @@ const tab =
   'relative px-1 py-3 text-[13px] text-muted hover:text-fg data-[status=active]:text-fg data-[status=active]:after:absolute data-[status=active]:after:inset-x-0 data-[status=active]:after:-bottom-px data-[status=active]:after:h-0.5 data-[status=active]:after:bg-accent';
 
 /** The right panel, resizable by dragging its left edge; the width is remembered. */
-function SidePanel({ review }: { review: NonNullable<ReturnType<typeof useReview>['data']> }) {
+function SidePanel({
+  review,
+  hidden,
+}: {
+  review: NonNullable<ReturnType<typeof useReview>['data']>;
+  /** Hidden, not unmounted, so closing the panel doesn't lose a running answer. */
+  hidden: boolean;
+}) {
   const width = useUi((s) => s.panelWidth);
   const set = useUi((s) => s.set);
   const drag = (e: React.PointerEvent) => {
@@ -26,7 +33,7 @@ function SidePanel({ review }: { review: NonNullable<ReturnType<typeof useReview
     window.addEventListener('pointerup', up);
   };
   return (
-    <aside style={{ width }} className="relative shrink-0 border-l border-line">
+    <aside style={{ width }} className={cx('relative shrink-0 border-l border-line', hidden && 'hidden')}>
       <div onPointerDown={drag} className="absolute inset-y-0 -left-1 z-20 w-2 cursor-col-resize hover:bg-accent/40" />
       <RightPanel review={review} />
     </aside>
@@ -118,7 +125,7 @@ export function ReviewLayout({ id }: { id: string }) {
         <main className="min-w-0 flex-1 overflow-hidden">
           <Outlet />
         </main>
-        {showPanel && <SidePanel review={review.data} />}
+        <SidePanel review={review.data} hidden={!showPanel} />
       </div>
     </div>
   );

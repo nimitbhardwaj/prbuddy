@@ -5,8 +5,14 @@ import { findInjection, loadChange, sizeOf } from '@/core/change';
 import { numberedDiff } from '@/core/diff';
 import { PrbuddyError } from '@/core/errors';
 import { pullGithubComments } from '@/core/github';
-import { ensurePrbuddyDir, pinTarget } from '@/core/store';
-import { resolveTarget, targetOptions, targetShape } from '@/core/target';
+import { ensurePrbuddyDir, loadMeta, pinTarget } from '@/core/store';
+import { resolveTarget, reviewId, type Target, type TargetArgs, targetOptions, targetShape } from '@/core/target';
+
+/** The saved review's target, at the commit Ask pinned: no fetch, and the live branch doesn't matter. */
+async function askedTarget(root: string, args: TargetArgs, headSha: string): Promise<Target> {
+  const { pr, ...meta } = await loadMeta(root, await reviewId(root, args));
+  return { ...meta, headSha, ...(pr ? { pr: { ...pr, labels: [], untrustedBody: '' } } : {}), warnings: [] };
+}
 
 export const diff = defineCommand({
   name: 'diff',
@@ -23,9 +29,16 @@ export const diff = defineCommand({
   ],
   async run(args, ctx) {
     const repo = await openRepo(ctx);
-    const change = await loadChange(repo.root, await resolveTarget(repo.root, args, repo.config));
-    await ensurePrbuddyDir(repo.root);
-    await pinTarget(repo.root, change.target);
+    const asked = process.env.PRBUDDY_HEAD;
+    const change = await loadChange(
+      repo.root,
+      asked ? await askedTarget(repo.root, args, asked) : await resolveTarget(repo.root, args, repo.config),
+    );
+    // Ask only reads: pinning here could change the commit under a Generate running for the same review.
+    if (!asked) {
+      await ensurePrbuddyDir(repo.root);
+      await pinTarget(repo.root, change.target);
+    }
     const numbered = new Map(change.files.filter((f) => !f.skipped).map((f) => [f.path, numberedDiff(f)]));
     const size = sizeOf(
       change,
