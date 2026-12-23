@@ -9,7 +9,7 @@
   },
   "scripts": {
     "typecheck": "tsc --noEmit",
-    "build": "bun build --compile --minify src/cli.ts --outfile dist/prbuddy",
+    "build": "bun build --compile --minify --external '@opentui/core-linux-*-musl' src/cli.ts --outfile dist/prbuddy",
     "test": "bun test"
   },
   "dependencies": {
